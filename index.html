@@ -10735,7 +10735,7 @@ function _renderIhcMagHome(){
   // FIX [MAGAZZINO] 18/11/2026: con la previsione → cosa ordinare (urgenti prima)
   try{ const pv=_ihcPrevisione().filter(x=>x.livello!=='ok');
     if(pv.length){ el.innerHTML='<div onclick="event.stopPropagation();openIhcMag()" style="cursor:pointer;padding:5px 7px;background:var(--orange-bg);border:1px solid var(--orange-bd);border-radius:6px;font-size:11px;color:var(--text2)">'
-      +'<b style="color:var(--orange)">🛒 Da ordinare: '+pv.length+'</b><br>'+pv.slice(0,3).map(x=>(x.livello==='urgente'?'⚠ ':'')+'<b>'+esc(x.breve)+'</b> · ~'+x.gg+' gg'+(x.inOrd?' (ordinato)':'')).join('<br>')
+      +'<b style="color:var(--orange)">🛒 Da ordinare: '+pv.length+'</b><br>'+pv.slice(0,3).map(x=>(x.livello==='urgente'?'⚠ ':'')+'<b>'+esc(x.breve)+'</b> · '+x.gg+' gg'+(x.inOrd?' (ordinato)':'')).join('<br>')
       +(pv.length>3?'<br><span style="color:var(--text3)">+'+(pv.length-3)+' altri</span>':'')+'</div>'; return; } }catch(e){}
   let lista=[]; try{ lista=_ihcStatoMagazzino().filter(g=>g.basso); }catch(e){}
   if(!lista.length){ el.innerHTML=''; return; }
@@ -10888,6 +10888,7 @@ function _ihcGruppi(){
   loadP().filter(p=>p.cat==='IHC').forEach(p=>{ const k=(p.nome||'').trim().toLowerCase(); (per[k]=per[k]||[]).push(p); });
   return per;
 }
+function _ihcFmtN(n){ return String(n).replace('.',','); }
 function _ihcFmtD(d){ return d ? new Date(d).toLocaleDateString('it-IT',{day:'2-digit',month:'2-digit',year:'2-digit'}) : '—'; }
 function _ihcFmtScad(d){
   const g=daysUntil(d);
@@ -11004,21 +11005,26 @@ function _ihcPrevisione(){
     const tasso=(uso[k]||0)/giorni; if(!(tasso>0)) return;
     const lista=_ihcDispenserLista(lotti);   // in uso, poi per scadenza
     const disp=lista.reduce((s,d)=>s+d.test,0);
-    let cum=0; const persi=[];
+    // FIX [MAGAZZINO] 23/11/2026: copertura = fino a quando hai test UTILIZZABILI. I lotti si usano uno dopo l'altro
+    // (prima quello in uso, poi per scadenza); se un lotto scade prima di finirlo, si arriva comunque fino alla sua
+    // scadenza (prima si diceva "0 test" anche avendone 20 validi fino al 31/12).
+    let t=0, utili=0, finePerScad=null; const persi=[];
     lista.forEach(d=>{
       const gScad=d.scad ? (new Date(d.scad+'T23:59:59').getTime()-ora)/86400000 : Infinity;
-      const fine=(cum+d.test)/tasso;
-      if(gScad<fine){ const usati=Math.max(0, Math.min(d.test, Math.floor(tasso*Math.max(0,gScad)-cum))); const p=d.test-usati; if(p>0) persi.push({lotto:d.lotto, scad:d.scad, test:p}); cum+=usati; }
-      else cum+=d.test;
+      if(gScad<=t){ if(d.test>0) persi.push({lotto:d.lotto, scad:d.scad, test:d.test, usati:0, tot:d.test}); return; }
+      const durata=d.test/tasso;
+      if(t+durata<=gScad){ t+=durata; utili+=d.test; finePerScad=null; }
+      else { const usati=Math.max(0, Math.min(d.test, Math.round(tasso*(gScad-t)))); if(d.test-usati>0) persi.push({lotto:d.lotto, scad:d.scad, test:d.test-usati, usati, tot:d.test});
+        utili+=usati; t=gScad; finePerScad=d.scad; }
     });
     const nPersi=persi.reduce((s,x)=>s+x.test,0);
-    const utili=Math.max(0, disp-nPersi), gg=utili/tasso;
+    const gg=t;
     const tot=parseInt(lotti[0].test_tot,10)||50;
     const conf=Math.max(1, Math.ceil(Math.max(0, tasso*IHC_PREV_COPRI-utili)/tot));
     const ref=String((lotti.find(p=>p.barcode)||{}).barcode||'').trim();
     const inOrd=ordini.find(o=>(o.righe||[]).some(r=>{ const n=String(r.nome||'').trim().toLowerCase(); return n===k || (ref && String(r.note||'').includes(ref)); }));
     const livello = gg<=consegna+3 ? 'urgente' : gg<=consegna+IHC_PREV_MARGINE ? 'ordina' : 'ok';
-    out.push({k, nome:lotti[0].nome, breve:_ihcNomeBreve(lotti), tipo:_ihcTipo(lotti[0]), tasso, settimana:Math.round(tasso*7*10)/10, disp, utili, gg:Math.floor(gg), persi, nPersi, conf, tot, ref, fornitore:lotti[0].fornitore||'Roche', inOrd:inOrd?inOrd.num:null, livello});
+    out.push({k, nome:lotti[0].nome, breve:_ihcNomeBreve(lotti), tipo:_ihcTipo(lotti[0]), tasso, settimana:Math.round(tasso*7*10)/10, disp, utili, gg:Math.floor(gg), fine:new Date(ora+gg*86400000).toISOString().slice(0,10), finePerScad, persi, nPersi, conf, tot, ref, fornitore:lotti[0].fornitore||'Roche', inOrd:inOrd?inOrd.num:null, livello});
   });
   const ORD={urgente:0, ordina:1, ok:2};
   return out.sort((a,b)=>(ORD[a.livello]-ORD[b.livello]) || (a.gg-b.gg));
@@ -11030,10 +11036,10 @@ function _ihcHtmlPrevisione(){
   if(!daOrd.length && !scad.length) return `<div class="ihcp ok"><b>🛒 Previsione</b> · niente da ordinare nei prossimi ${consegna+IHC_PREV_MARGINE} giorni <a href="#" onclick="event.preventDefault();ihcConsegnaImposta()">consegna ${consegna} gg ✏️</a></div>`;
   const daCreare=daOrd.filter(x=>!x.inOrd);
   let h=`<div class="ihcp"><div class="ihcp-h"><b>🛒 Da ordinare${daOrd.length?' · '+daOrd.length:''}</b><a href="#" onclick="event.preventDefault();ihcConsegnaImposta()">consegna ${consegna} gg ✏️</a></div>`;
-  h+=daOrd.map(x=>`<div class="ihcp-r ${x.livello}"><div class="ihcp-t"><b>${esc(x.breve)}</b>${x.livello==='urgente'?'<span class="ihcp-u">urgente</span>':''}<small>${x.utili} test · ~${x.settimana}/settimana · finisce tra ~${x.gg} gg${x.nPersi?' · '+x.nPersi+' scadono prima':''}</small></div>
+  h+=daOrd.map(x=>`<div class="ihcp-r ${x.livello}"><div class="ihcp-t"><b>${esc(x.breve)}</b>${x.livello==='urgente'?'<span class="ihcp-u">urgente</span>':''}<small>${x.disp} test in magazzino · ne usi circa ${_ihcFmtN(x.settimana)} a settimana → ${x.finePerScad?'validi fino al '+esc(_ihcFmtD(x.finePerScad))+' (poi scadono)':'bastano fino al '+esc(_ihcFmtD(x.fine))} · tra ${x.gg} giorni</small></div>
       ${x.inOrd?`<span class="ihcp-o">ordinato (${esc(x.inOrd)})</span>`:`<button type="button" class="btn btn-sm" onclick="ihcOrdina(['${esc(x.k).replace(/'/g,"\\'")}'])">＋ ${x.conf} conf.</button>`}</div>`).join('');
   if(daCreare.length>1) h+=`<button type="button" class="btn btn-sm btn-primary" style="margin-top:8px" onclick="ihcOrdina(${esc(JSON.stringify(daCreare.map(x=>x.k)))})">🛒 Un ordine con tutti (${daCreare.length})</button>`;
-  if(scad.length) h+=`<div class="ihcp-h" style="margin-top:10px"><b>⏳ Scadranno inutilizzati</b></div>`+scad.map(x=>`<div class="ihcp-r"><div class="ihcp-t"><b>${esc(x.breve)}</b><small>${x.persi.map(p=>p.test+' test lotto '+esc(p.lotto||'—')+' (scad. '+esc(_ihcFmtD(p.scad))+')').join(' · ')} — al consumo attuale (~${x.settimana}/settimana)</small></div></div>`).join('');
+  if(scad.length) h+=`<div class="ihcp-h" style="margin-top:10px"><b>⏳ Scadranno inutilizzati</b></div>`+scad.map(x=>`<div class="ihcp-r"><div class="ihcp-t"><b>${esc(x.breve)}</b><small>${x.persi.map(p=>'lotto '+esc(p.lotto||'—')+' scade il '+esc(_ihcFmtD(p.scad))+': di '+p.tot+' test ne userai circa '+p.usati+', <b>'+p.test+' da buttare</b>').join(' · ')} (ne usi circa ${_ihcFmtN(x.settimana)} a settimana)</small></div></div>`).join('');
   return h+'</div>';
 }
 function ihcOrdina(chiavi){
@@ -11041,7 +11047,7 @@ function ihcOrdina(chiavi){
   if(!lista.length) return;
   openOrdineModal('new');
   const rows=document.getElementById('ordine-rows'); if(rows) rows.innerHTML='';
-  lista.forEach(x=>addOrdineRowData(x.nome, x.fornitore||'Roche', x.conf, 'conf', (x.ref?'REF '+x.ref+' · ':'')+'~'+x.settimana+' test/settimana, copre '+IHC_PREV_COPRI+' gg'));
+  lista.forEach(x=>addOrdineRowData(x.nome, x.fornitore||'Roche', x.conf, 'conf', (x.ref?'REF '+x.ref+' · ':'')+'circa '+_ihcFmtN(x.settimana)+' test/settimana, copre '+IHC_PREV_COPRI+' gg'));
   const f=document.getElementById('o-fornitore'); if(f) f.value=lista[0].fornitore||'Roche';
   const u=document.getElementById('o-urgenza'); if(u && lista.some(x=>x.livello==='urgente')) u.value='urgente';
   const n=document.getElementById('o-note'); if(n) n.value='Proposta dalla previsione consumi IHC';
