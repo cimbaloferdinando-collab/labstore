@@ -15827,6 +15827,7 @@ window.showInfo = function(){
 
 /* ─── Override renderOrdini: split panel layout ─── */
 let _selOrdineId = null;
+let _ordDaArchivio = null;   // FIX [ORDINI] 26/11/2026: ordine ricevuto/annullato aperto dall'archivio (non è nell'elenco "in corso")
 const _origRenderOrdini = (typeof renderOrdini === 'function') ? renderOrdini : null;
 let _ordFilter = 'all';
 window.setOrdFilter = function(f, btn){
@@ -15860,8 +15861,10 @@ function renderOrdiniPreview(){
     return nb - na;
   });
 
+  const _apertoArch = _ordDaArchivio && _ordDaArchivio===_selOrdineId && loadOrd().some(o=>o.id===_ordDaArchivio);
   if(!ords.length){
     list.innerHTML = '<div class="empty-state"><div class="ico">📦</div><p>Nessun ordine</p><p class="empty-hint">Crea il primo ordine fornitore per tracciarne la ricezione.</p><button class="empty-cta" onclick="openOrdineModal()">＋ Nuovo ordine</button></div>';
+    if(_apertoArch){ renderOrdineDetailPanel(_selOrdineId); return; }
     document.getElementById('ordine-detail').innerHTML = '<div class="empty-state"><div class="ico">📄</div><p>Nessun ordine selezionato</p><p class="empty-hint">Tocca un ordine nell’elenco per vederne le righe e registrarne la ricezione.</p></div>';
     return;
   }
@@ -15890,7 +15893,7 @@ function renderOrdiniPreview(){
     </div>`;
   }).join('');
   // Auto-select first if none selected or selected not in filtered list
-  if(!_selOrdineId || !ords.find(o => o.id === _selOrdineId)){
+  if(!_apertoArch && (!_selOrdineId || !ords.find(o => o.id === _selOrdineId))){
     selectOrdineDetail(ords[0].id);
   } else {
     renderOrdineDetailPanel(_selOrdineId);
@@ -15899,6 +15902,7 @@ function renderOrdiniPreview(){
 window.renderOrdini = renderOrdiniPreview;
 
 window.selectOrdineDetail = function(id){
+  if(id !== _ordDaArchivio) _ordDaArchivio = null;
   _selOrdineId = id;
   document.querySelectorAll('.ord-card').forEach(c => c.classList.remove('active-ord'));
   const card = document.querySelector(`.ord-card[data-id="${id}"]`);
@@ -15946,7 +15950,9 @@ function renderOrdineDetailPanel(id){
             <button class="hbtn2 warn" onclick="event.stopPropagation();resetRicezione_panel('${id}')">↺ Reset ricezione</button>
             <button class="hbtn2 danger" onclick="event.stopPropagation();deleteOrdine('${id}')">🗑 Elimina</button>`;
   } else if(ord.stato === 'ricevuto'){
-    btns = `<button class="hbtn2" onclick="event.stopPropagation();riapreOrdine('${id}')">↩ Riapri</button>
+    // FIX [ORDINI] 26/11/2026: anche da ricevuto si può azzerare la ricezione (toglie la merce caricata e torna "da ricevere")
+    btns = `<button class="hbtn2 warn" onclick="event.stopPropagation();resetRicezione_panel('${id}')">↺ Reset ricezione</button>
+            <button class="hbtn2" onclick="event.stopPropagation();riapreOrdine('${id}')">↩ Riapri</button>
             <button class="hbtn2 danger" onclick="event.stopPropagation();deleteOrdine('${id}')">🗑 Elimina</button>`;
   }
 
@@ -16105,8 +16111,15 @@ function _riceviPanel(id){
 
 /* ─── Override viewOrdine per usare il pannello al posto del modal ─── */
 window.viewOrdine = function(id){
+  // FIX [ORDINI] 26/11/2026: dall'archivio il dettaglio non si apriva (l'ordine ricevuto non è tra quelli "in corso"
+  // e veniva sostituito dal primo ordine aperto, mentre il pannello restava nascosto dalla tab Archivio)
+  _ordDaArchivio = id; _selOrdineId = id;
   showView('ordini');
-  setTimeout(() => selectOrdineDetail(id), 50);
+  try{ ordSetTab('attivi'); }catch(e){}
+  setTimeout(() => {
+    selectOrdineDetail(id);
+    const p=document.getElementById('ordine-detail'); if(p && p.scrollIntoView) p.scrollIntoView({behavior:'smooth', block:'start'});
+  }, 60);
 };
 
 /* ─── Filtri chip generici (movimenti, allerte, schede, archivio, campioni) ─── */
