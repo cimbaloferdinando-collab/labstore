@@ -10567,15 +10567,96 @@ function _ihcBlocchetti(campioneId){
 // restano nella richiesta (spunta e stato) ma NON sono vetrini del BenchMark → fuori da pianificazione, KPI e magazzino IHC
 const IHC_SPECIALI_RE=/^(d-?pas|pas(-?d|\s*\+?\s*diastasi)?|giemsa|reticol\w*|(impregnazione\s+)?argent\w*|gomori|gordon|grocott|alcian\w*|masson|tricromic\w*|ziehl\w*|gram|perls|blu\s+di\s+prussia|rosso\s+congo|congo|van\s+gieson|orceina|weigert|mucicarmin\w*|warthin\w*|sirius\w*|blu\s+di\s+toluidina|von\s+kossa)\b/i;
 function _ihcSpeciale(item){ return IHC_SPECIALI_RE.test(String(item||'').trim()); }
+// FIX [TRACCIABILITÀ] 26/11/2026: SINONIMI DEGLI ANTICORPI — il nome nella richiesta (modulo IHC-01 / portale
+// del patologo) e quello del prodotto in magazzino possono essere diversi: "Cromogranina A" ↔ "Cromo-A" ↔
+// "ANTI-CHROMO" ↔ "Chromogranin A". Ogni riga = un anticorpo; il primo nome è quello del modulo.
+const IHC_FAMIGLIE=[
+  ['34βE12','34BE12','CK HMW','Cheratina alto peso'],
+  ['Actina (ASM)','Actina','ASM','SMA','Alpha-SMA','Actina muscolo liscio','Smooth Muscle Actin','1A4'],
+  ['AFP','Alfafetoproteina','Alfa-fetoproteina','Alpha-fetoprotein'],
+  ['BCC (34βE12+p63)','BCC','34βE12+p63'],
+  ['BCL2','BCL-2','Bcl 2'],
+  ['BCL6','BCL-6','Bcl 6','GI191E/A8'],
+  ['Caldesmone','Caldesmon','h-Caldesmon','E89'],
+  ['Calponina','Calponin'],
+  ['CD10','CALLA','SP67'],
+  ['CD138','Syndecan-1','Sindecano','B-A38'],
+  ['CD20','L26'],
+  ['CD23','SP23'],
+  ['CD3','2GV6'],
+  ['CD30','Ber-H2'],
+  ['CD34','QBEnd/10','QBEnd10'],
+  ['CD45 (LCA)','CD45','LCA','2B11 & PD7/26'],
+  ['CD5','SP19'],
+  ['CD56','NCAM','MRQ-42'],
+  ['CD68 (KP-1)','CD68','KP-1','KP1','PG-M1'],
+  ['CDX-2','CDX2','EPR2764Y'],
+  ['Ciclina D1','Cyclin D1','Ciclina','SP4'],
+  ['CK19','Citocheratina 19','Cytokeratin 19'],
+  ['CK20','Citocheratina 20','Cytokeratin 20','SP33'],
+  ['CK5/6','Citocheratina 5/6','Cytokeratin 5/6','D5/16B4'],
+  ['CK7','Citocheratina 7','Cytokeratin 7','SP52'],
+  ['Cromogranina A','Cromogranina','Cromo-A','Cromo A','CromoA','Chromogranin A','Chromogranin','CgA','ANTI-CHROMO','Chromo','LK2H10'],
+  ['Desmina','Desmin','DE-R-11'],
+  ['E-caderina','E-cadherin','Ecaderina','Ecadherin'],
+  ['EMA','E29','MUC1'],
+  ['ER','Estrogeni','Recettore estrogeni','Estrogen Receptor','SP1'],
+  ['HBME-1','HBME1','Mesothelial Cell'],
+  ['HepPar-1','HepPar1','HepPar','Hepatoc','Hepatocyte','HSA','OCH1E5'],
+  ['HER2/neu','HER2','HER-2','c-erbB-2','4B5'],
+  ['HMB-45','HMB45'],
+  ['H. pylori','Helicobacter','Helicobacter pylori'],
+  ['Ki67','Ki-67','MIB-1','MIB1','30-9'],
+  ['Melan A','MelanA','Melan-A','MART1','MART-1','A103'],
+  ['p16','p16INK4a','E6H4','CINtec'],
+  ['p53','DO-7','Bp53-11'],
+  ['p63','4A4'],
+  ['PanCK (AE1-AE3)','PanCK','Pan-CK','Pan CK','AE1/AE3','AE1-AE3','AE1AE3','Pancheratina','Pan Keratin','Pan-Keratin','PCK26'],
+  ['PAX-5','PAX5','SP34'],
+  ['PLAP','NB10'],
+  ['PR','Progesterone','Recettore progesterone','Progesterone Receptor','1E2'],
+  ['PRAME','EPR20330'],
+  ['PSA','ANTI-PSA','Prostate Specific Antigen'],
+  ['S100','S-100','4C4.9'],
+  ['Sinaptofisina','Synaptophysin','Sinapto','MRQ-40','SP11'],
+  ['SOX-10','SOX10','SP267'],
+  ['TTF-1','TTF1','8G7G3/1','SP141'],
+  ['Vimentina','Vimentin','V9'],
+  ['WT1','WT-1','6F-H2'],
+];
+// famiglia di un nome: identico a un sinonimo, altrimenti il sinonimo più lungo che compare nel nome
+const _ihcFamCache=new Map();
+function _ihcFamiglia(nome){
+  const key=String(nome||''); if(_ihcFamCache.has(key)) return _ihcFamCache.get(key);
+  const f=_ihcFamigliaCalc(key); if(_ihcFamCache.size>2000) _ihcFamCache.clear(); _ihcFamCache.set(key,f); return f;
+}
+function _ihcFamigliaCalc(nome){
+  const k=_ihcNorm(nome); if(!k) return null;
+  for(const f of IHC_FAMIGLIE) if(f.some(x=>_ihcNorm(x)===k)) return f;
+  let best=null, bl=0;
+  for(const f of IHC_FAMIGLIE) for(const x of f){ const nx=_ihcNorm(x); if(nx.length<3 || nx.length<=bl) continue;
+    const re=_ihcRegex(x); if(re && re.test(nome)){ best=f; bl=nx.length; } }
+  return best;
+}
 // Lotti di magazzino che corrispondono al nome scritto nella richiesta
-function _ihcLottiAnticorpo(nomeAnt, prods){
-  prods = prods || loadP();
+function _ihcLottiAnticorpoEsatto(nomeAnt, cand){
   const k=_ihcNorm(nomeAnt); if(!k) return [];
-  const cand=prods.filter(p=>p.cat==='IHC' && _ihcTipo(p)==='anticorpo');
   const perAlias=cand.filter(p=>String(p.ihc_alias||'').split(/[,;]+/).map(_ihcNorm).filter(Boolean).includes(k));
   if(perAlias.length) return perAlias;
   const re=_ihcRegex(nomeAnt);
   return re ? cand.filter(p=>re.test(p.nome||'')) : [];
+}
+function _ihcLottiAnticorpo(nomeAnt, prods){
+  prods = prods || loadP();
+  if(!_ihcNorm(nomeAnt)) return [];
+  const cand=prods.filter(p=>p.cat==='IHC' && _ihcTipo(p)==='anticorpo');
+  const diretti=_ihcLottiAnticorpoEsatto(nomeAnt, cand);
+  if(diretti.length) return diretti;
+  // FIX [TRACCIABILITÀ] 26/11/2026: nessun lotto con quel nome → prova i sinonimi dello stesso anticorpo
+  const fam=_ihcFamiglia(nomeAnt); if(!fam) return [];
+  for(const sin of fam){ const l=_ihcLottiAnticorpoEsatto(sin, cand); if(l.length) return l; }
+  // ultimo tentativo: prodotti il cui nome appartiene alla stessa famiglia
+  return cand.filter(p=>_ihcFamiglia(p.nome)===fam);
 }
 function _ihcLottiKit(kitNome, prods){
   prods = prods || loadP();
@@ -10787,6 +10868,9 @@ function _ihcVoceProtocollo(item, lottiAnt){
   const split=v=>String(v).toUpperCase().split(/[\s,+;\/]+/).filter(Boolean);
   // 1° passaggio: nome identico (es. "BCC" non deve prendere il kit di "34βE12")
   for(const [nome,val] of Object.entries(IHC_PROTOCOLLI)) if(_ihcNorm(nome)===k) return split(val);
+  // FIX [TRACCIABILITÀ] 26/11/2026: 1°bis — un sinonimo dello stesso anticorpo è in tabella ("Cromogranina A" → "Cromo-A")
+  const fam=_ihcFamiglia(item);
+  if(fam) for(const sin of fam){ const ks=_ihcNorm(sin); for(const [nome,val] of Object.entries(IHC_PROTOCOLLI)) if(_ihcNorm(nome)===ks) return split(val); }
   // 2° passaggio: il nome in tabella compare nel nome del prodotto in magazzino (il più lungo vince)
   let best=null, bestLen=0;
   for(const [nome,val] of Object.entries(IHC_PROTOCOLLI)){
