@@ -789,6 +789,7 @@ input[type=number]{font-size:16px}
 .modal .tbl-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
 .modal .tbl-wrap > table{min-width:100%}
 .reagente-usato-row > select,.reagente-usato-row > .reag-lotto-sel{flex:1 1 150px}
+@media(max-width:860px){ .stato-attesa-split .sa-l{display:none} }
 @media(max-width:600px){
   .modal [style*="grid-template-columns:1fr 1fr 1fr"],.modal [style*="grid-template-columns: 1fr 1fr 1fr"],
   .modal [style*="grid-template-columns:repeat(3,1fr)"],.modal [style*="grid-template-columns:2fr 1fr"],
@@ -1140,10 +1141,16 @@ input[type=number]{font-size:16px}
           <span style="font-family:'DM Mono',monospace;font-size:20px;font-weight:700;color:#1e40af" id="stato-casi-aperti">0</span>
           <span style="font-size:12px;color:#1e40af;font-weight:600">Aperti</span>
         </div>
-        <div onclick="mostraCasiPerStato('in_attesa_ihc')" style="cursor:pointer;display:flex;align-items:center;justify-content:center;gap:9px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:10px 14px">
-          <span style="font-size:15px">🟡</span>
-          <span style="font-family:'DM Mono',monospace;font-size:20px;font-weight:700;color:#9a3412" id="stato-casi-attesa">0</span>
-          <span style="font-size:12px;color:#9a3412;font-weight:600">In attesa IHC</span>
+        <!-- FIX [UI/UX] 27/11/2026: stessa cella divisa in due — IHC ancora da fare | colorazioni manuali (PAS, Giemsa…) da fare -->
+        <div class="stato-attesa-split" style="display:grid;grid-template-columns:1fr 1fr;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:10px 0;overflow:hidden">
+          <div onclick="mostraCasiPerStato('attesa_ihc')" title="Casi con anticorpi IHC ancora da fare" style="cursor:pointer;display:flex;align-items:center;justify-content:center;gap:7px;padding:0 8px;min-width:0">
+            <span style="font-family:'DM Mono',monospace;font-size:20px;font-weight:700;color:#9a3412" id="stato-casi-attesa">0</span>
+            <span style="font-size:12px;color:#9a3412;font-weight:600;white-space:nowrap"><span class="sa-l">In attesa </span>IHC</span>
+          </div>
+          <div onclick="mostraCasiPerStato('attesa_manuali')" title="Casi con colorazioni manuali (PAS, Giemsa, reticolo…) ancora da fare" style="cursor:pointer;display:flex;align-items:center;justify-content:center;gap:7px;padding:0 8px;min-width:0;border-left:1px solid #fed7aa">
+            <span style="font-family:'DM Mono',monospace;font-size:20px;font-weight:700;color:#9a3412" id="stato-casi-manuali">0</span>
+            <span style="font-size:12px;color:#9a3412;font-weight:600;white-space:nowrap">Manuali<span class="sa-l"> da fare</span></span>
+          </div>
         </div>
         <div onclick="mostraCasiPerStato('chiuso')" style="cursor:pointer;display:flex;align-items:center;justify-content:center;gap:9px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:10px 14px">
           <span style="font-size:15px">🟢</span>
@@ -17586,6 +17593,23 @@ function _buildStatoIndex(colorReg, ihcReg) {
   return { colorByCaso, ihcByCaso, epoch };
 }
 
+// FIX [TRACCIABILITÀ] 27/11/2026: per un caso "in attesa", cosa manca davvero: anticorpi IHC e/o colorazioni manuali
+function _casoCosaManca(campione, idx){
+  const out={ab:[], sp:[]};
+  const k=_normCasoId((campione && campione.campione_id) || ''); if(!k || !idx || !idx.ihcByCaso) return out;
+  (idx.ihcByCaso.get(k) || []).forEach(r=>{
+    if(r.stato==='completata') return;
+    const done=Array.isArray(r.anticorpi_done) ? r.anticorpi_done : [];
+    (typeof _ihcParseAnticorpi==='function' ? _ihcParseAnticorpi(r.anticorpo) : String(r.anticorpo||'').split(/[,\n]+/).map(x=>x.trim()).filter(Boolean))
+      .filter(it=>!done.includes(it)).forEach(it=>{ ((typeof _ihcSpeciale==='function' && _ihcSpeciale(it)) ? out.sp : out.ab).push(it); });
+  });
+  return out;
+}
+// in quale metà della banda va un caso in attesa (può stare in tutte e due)
+function _casoAttesaTipi(campione, idx){
+  const m=_casoCosaManca(campione, idx);
+  return { ihc: m.ab.length>0 || (m.ab.length===0 && m.sp.length===0), manuali: m.sp.length>0, manca:m };
+}
 function _computeStatoCaso(campione, opts = {}) {
   const out = {
     stato: 'aperto',
@@ -18652,11 +18676,15 @@ function renderStatoCasiWidget() {
     const _wIdx = _buildStatoIndex(colCache, ihcCache);
     const now = new Date();
     const curYm = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`;
-    let aperti = 0, attesa = 0, chiusiMese = 0;
+    let aperti = 0, attesa = 0, manuali = 0, chiusiMese = 0;
     camps.forEach(c => {
       const s = _computeStatoCaso(c, { index: _wIdx, trackingEpoch: epoch });
       if (s.stato === 'aperto') aperti++;
-      else if (s.stato === 'in_attesa_ihc') attesa++;
+      else if (s.stato === 'in_attesa_ihc') {   // FIX [TRACCIABILITÀ]: IHC e colorazioni manuali contati a parte
+        const t = _casoAttesaTipi(c, _wIdx);
+        if (t.ihc) attesa++;
+        if (t.manuali) manuali++;
+      }
       else if (s.stato === 'chiuso') {
         // "Chiusi nel mese": solo chiusure reali (colorati) del mese,
         // NON i presunti storici né le consulenze (che saltano il lab)
@@ -18669,6 +18697,7 @@ function renderStatoCasiWidget() {
     const set = (id, v) => { const e = document.getElementById(id); if(e) e.textContent = v; };
     set('stato-casi-aperti', aperti);
     set('stato-casi-attesa', attesa);
+    set('stato-casi-manuali', manuali);
     set('stato-casi-chiusi', chiusiMese);
   } catch(e) { console.warn('[statoCasiWidget]', e); }
 }
@@ -18709,6 +18738,15 @@ window.mostraCasiPerStato = function(stato){
     let lista = [];
     camps.forEach(c => {
       const s = _computeStatoCaso(c, { index: _mIdx, trackingEpoch: epoch });
+      // FIX [TRACCIABILITÀ] 27/11/2026: le due metà della banda arancione
+      if (stato === 'attesa_ihc' || stato === 'attesa_manuali') {
+        if (s.stato !== 'in_attesa_ihc') return;
+        const t = _casoAttesaTipi(c, _mIdx);
+        if (stato === 'attesa_ihc' ? !t.ihc : !t.manuali) return;
+        s._manca = t.manca;
+        lista.push({ camp: c, info: s });
+        return;
+      }
       if (s.stato !== stato) return;
       if (stato === 'chiuso') {
         if (s.presunto || s.consulenza) return; // FIX [TRACCIABILITÀ]: come il widget "Chiusi del mese"
@@ -18726,7 +18764,7 @@ window.mostraCasiPerStato = function(stato){
       return nb - na;
     });
 
-    const titoli = { aperto:'🔵 Casi aperti', in_attesa_ihc:'🟡 Casi in attesa IHC', chiuso:'🟢 Casi chiusi (mese corrente)' };
+    const titoli = { aperto:'🔵 Casi aperti', in_attesa_ihc:'🟡 Casi in attesa IHC', attesa_ihc:'🟡 Casi con IHC da fare', attesa_manuali:'🟡 Casi con colorazioni manuali da fare', chiuso:'🟢 Casi chiusi (mese corrente)' };
     document.getElementById('stato-casi-modal-title').textContent = titoli[stato] || 'Casi';
     document.getElementById('stato-casi-modal-sub').textContent = lista.length + ' cas' + (lista.length===1?'o':'i');
 
@@ -18736,7 +18774,9 @@ window.mostraCasiPerStato = function(stato){
     } else {
       listEl.innerHTML = lista.map(({camp, info}) => {
         const data = camp.data ? new Date(camp.data).toLocaleDateString('it-IT',{day:'2-digit',month:'2-digit',year:'2-digit'}) : '—';
-        const extra = (stato === 'in_attesa_ihc' && info.ihc_aperte_count)
+        const extra = info._manca
+          ? `<span style="font-size:11px;color:#9a3412;text-align:right">${esc((stato==='attesa_manuali' ? info._manca.sp : info._manca.ab).join(', ') || 'da completare')}</span>`
+          : (stato === 'in_attesa_ihc' && info.ihc_aperte_count)
           ? `<span style="font-size:11px;color:#9a3412">${info.ihc_aperte_count} IHC aperte</span>` : '';
         const idEsc = String(camp.campione_id||'').replace(/'/g,"\\'");
         return `<div onclick="_apriSchedaCasoDaModal('${idEsc}')" style="display:flex;align-items:center;gap:10px;padding:9px 10px;border-bottom:1px solid var(--border);cursor:pointer" onmouseover="this.style.background='var(--bg2)'" onmouseout="this.style.background='transparent'">
