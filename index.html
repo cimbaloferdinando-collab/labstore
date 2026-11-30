@@ -16889,7 +16889,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // 5.5 Migrazione bidoni (reagenti/coloranti esistenti → bidoni chiusi)
   try {
-    if (typeof migrateProductsToBidoni === 'function') migrateProductsToBidoni();
+    // FIX [MAGAZZINO] 30/11/2026: migrazione bidoni DISATTIVATA — su ogni dispositivo che partiva senza i bidoni
+    // del cloud li ricreava da capo (copie del 21/08, 13/10, 21/10, 26/10: centinaia di bidoni chiusi in più).
     if (typeof recomputeAllBidoniQty === 'function') recomputeAllBidoniQty();
   } catch(e) { console.warn('[migrate bidoni]', e); }
 
