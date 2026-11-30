@@ -4354,6 +4354,36 @@ function _ob(){ if(!_syncOutbox) _syncOutbox=_jsonLS(LS_SYNC_OUTBOX,{}); return 
 function _obTab(t){ const o=_ob(); if(!o[t]) o[t]={d:{},x:{}}; if(!o[t].d) o[t].d={}; if(!o[t].x) o[t].x={}; return o[t]; }
 function _tomb(){ if(!_syncTomb) _syncTomb=_jsonLS(LS_SYNC_TOMB,{}); return _syncTomb; }
 function _v2(){ if(!_syncV2) _syncV2=_jsonLS(LS_SYNC_V2,{}); return _syncV2; }
+// FIX [INFRASTRUTTURA] 30/11/2026: CANCELLAZIONI CONDIVISE TRA DISPOSITIVI.
+// Prima ogni dispositivo ricordava solo le PROPRIE cancellazioni: se ne arrivavano molte da un altro
+// dispositivo (>30%), la protezione le prendeva per un errore e rimandava al cloud i record cancellati
+// (così erano tornate le copie delle ricezioni e i bidoni doppi). Ora ogni cancellazione viene scritta
+// in un elenco nel cloud (riga 'sync_cancellati' della tabella waste_state, nessuna tabella nuova da creare):
+// tutti i dispositivi lo leggono a ogni sync, tolgono quei record in locale e non li rimandano mai più.
+// Se un dispositivo vecchio li rimanda lo stesso, il primo dispositivo aggiornato li ricancella.
+var _SYNC_TOMB_ROW='sync_cancellati', _tombCondivisi=null;
+function _tombCond(t){ return (_tombCondivisi && _tombCondivisi[t]) || {}; }
+async function _leggiTombCondivisi(){
+  const rows=await _supaFetchUno('waste_state','GET',null,'?id=eq.'+_SYNC_TOMB_ROW);
+  if(!Array.isArray(rows)) return null;                                     // non raggiungibile: si tiene l'elenco già noto
+  const d=rows[0] && rows[0].data;
+  _tombCondivisi=(d && typeof d==='object' && !Array.isArray(d)) ? d : {};
+  return _tombCondivisi;
+}
+async function _registraTombCondivisi(t, ids){
+  if(!ids || !ids.length) return true;
+  for(let tentativo=0; tentativo<2; tentativo++){
+    const cur=await _leggiTombCondivisi(); if(cur===null) return false;     // si rilegge sempre: unione, mai sovrascrittura
+    const now=new Date().toISOString(), lim=Date.now()-365*864e5;
+    if(!cur[t]) cur[t]={};
+    ids.forEach(id=>{ if(!cur[t][id]) cur[t][id]=now; });
+    Object.keys(cur).forEach(tt=>{ const o=cur[tt]; if(!o || typeof o!=='object'){ delete cur[tt]; return; }
+      Object.keys(o).forEach(id=>{ if(new Date(o[id]).getTime()<lim) delete o[id]; }); });   // ricordate 1 anno
+    const r=await _supaFetchUno('waste_state','POST',[{id:_SYNC_TOMB_ROW, data:cur}],'?on_conflict=id');
+    if(r!==null) return true;
+  }
+  return false;
+}
 function _salvaStatoSync(){
   try{ localStorage.setItem(LS_SYNC_OUTBOX, JSON.stringify(_ob())); }catch(e){}
   try{
@@ -4429,7 +4459,8 @@ async function _pushTabella(t, key){
   let ok=true;
   if(ids.length){
     const byId=new Map(); (_getCache(key,'[]')||[]).forEach(r=>{ if(r&&r.id!=null) byId.set(String(r.id), r); });
-    const rows=[]; ids.forEach(id=>{ const r=byId.get(id); if(r) rows.push(r); else delete ob.d[id]; });
+    const tc=_tombCond(t);   // FIX [INFRASTRUTTURA] 30/11/2026: mai rimandare un record cancellato (elenco condiviso)
+    const rows=[]; ids.forEach(id=>{ const r=byId.get(id); if(r && !tc[id]) rows.push(r); else delete ob.d[id]; });
     for(const blk of _blocchi(rows)){
       const inviati=blk.map(r=>[String(r.id), _hashRec(r)]);
       const res=await supaFetch(t,'POST',blk,'?on_conflict=id');
@@ -4440,6 +4471,9 @@ async function _pushTabella(t, key){
   }
   for(let i=0;i<del.length;i+=80){
     const part=del.slice(i,i+80);
+    // FIX [INFRASTRUTTURA] 30/11/2026: prima si annota la cancellazione nell'elenco condiviso, poi si cancella
+    const nuove=part.filter(id=>!_tombCond(t)[id]);
+    if(nuove.length){ try{ await _registraTombCondivisi(t, nuove); }catch(e){} }
     const res=await supaFetch(t,'DELETE',null,'?id=in.('+part.map(id=>encodeURIComponent('"'+id.replace(/"/g,'')+'"')).join(',')+')');
     if(res===null){ ok=false; continue; }
     const tb=_tomb(); if(!tb[t]) tb[t]={};
@@ -4482,10 +4516,12 @@ function _unisciTabella(t, key, cloud){
   const local=(_getCache(key,'[]')||[]).slice(); const ob=_obTab(t); const tb=(_tomb()[t]||{}); const v2=_v2();
   const primaVolta = !v2[t] || (!cloud.length && local.length);     // prima volta (o cloud vuoto): nessuna rimozione
   const cMap=new Map(); cloud.forEach(c=>{ if(c && c.id!=null) cMap.set(String(c.id), c); });
-  const res=[], soloLocali=[];
+  const res=[], soloLocali=[]; const tc=_tombCond(t);
   for(const r of local){
     if(!r || typeof r!=='object' || r.id==null){ res.push(r); continue; }
     const id=String(r.id); const c=cMap.get(id); cMap.delete(id);
+    // FIX [INFRASTRUTTURA] 30/11/2026: cancellato (elenco condiviso) → via anche qui; se è ancora nel cloud lo si ricancella
+    if(tc[id]){ delete ob.d[id]; if(c && !ob.x[id]) ob.x[id]=tc[id]; continue; }
     if(ob.d[id]){ res.push(c ? {...c, ...r} : r); continue; }                 // modificato qui, non ancora inviato
     if(c){
       if(primaVolta){
@@ -4507,7 +4543,7 @@ function _unisciTabella(t, key, cloud){
   const prodConBidoni = (t==='bidoni' && primaVolta) ? new Set(local.filter(r=>r&&r.prod_id).map(r=>String(r.prod_id))) : null;
   for(const c of cMap.values()){
     const id=String(c.id);
-    if(tb[id] || ob.x[id]){ if(!ob.x[id]) ob.x[id]=tb[id]; continue; }    // cancellato qui: resta cancellato (e lo si ricancella nel cloud)
+    if(tb[id] || ob.x[id] || tc[id]){ if(!ob.x[id]) ob.x[id]=tb[id]||tc[id]; continue; }    // cancellato (qui o su un altro dispositivo): resta cancellato e lo si ricancella nel cloud
     if(prodConBidoni && c.prod_id && prodConBidoni.has(String(c.prod_id))){ ob.x[id]=new Date().toISOString(); continue; }
     res.push(c);
   }
@@ -4532,6 +4568,7 @@ async function _pullWaste(){
 var _pullHaCambiato=false;
 async function _pullTutto(){
   let ok=true;
+  try{ await _leggiTombCondivisi(); }catch(e){}   // FIX [INFRASTRUTTURA] 30/11/2026: elenco cancellazioni condiviso, prima delle tabelle
   for(const [t,key] of SYNC_TABELLE){
     try{
       const cloud=await _scaricaTabella(t);
