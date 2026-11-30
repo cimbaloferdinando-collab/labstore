@@ -4605,7 +4605,7 @@ function _unificaNomiDati(){
     return nP;
   }catch(e){ return 0; }
 }
-async function saveP(arr, deletedId){ _unificaNomiProdotti(arr); _setCache(LS_P, arr); }   // FIX [MAGAZZINO]: nomi unificati a ogni salvataggio · invio gestito dal motore v2
+async function saveP(arr, deletedId){ _setCache(LS_P, arr); }   // FIX [MAGAZZINO] 30/11/2026: tolta l'unificazione automatica dei nomi (univa prodotti diversi) · invio gestito dal motore v2
 
 const loadM=()=>_getCache(LS_M,'[]');
 function saveM(arr){ _setCache(LS_M, arr); }   // FIX [INFRASTRUTTURA]: invio e cancellazioni gestiti dal motore v2
@@ -4671,7 +4671,6 @@ async function _initialSyncRun(){
     try{ localStorage.removeItem(LS_QUEUE); }catch(e){}            // vecchia coda (sostituita dal motore v2)
     // FIX [INFRASTRUTTURA]: tutte le tabelle (anche IHC, bidoni, fornitori), a pagine, errori isolati
     await _conLock(_syncCompleta);
-    _unificaNomiDati();   // FIX [MAGAZZINO]: varianti dello stesso nome → un solo prodotto
     // FIX [INFRASTRUTTURA]: controllo completo dello schema a ogni avvio (12 richieste leggere)
     setTimeout(async ()=>{
       const primaMancanti=Object.keys(_missingCols()).length;
@@ -6325,9 +6324,9 @@ function openScaricaModal(){
   // Mostra solo i prodotti che hanno almeno un lotto con flaconi residui (qty>0).
   // I lotti esauriti (anche con bidone aperto) restano in magazzino ma NON qui.
   // FIX [MAGAZZINO]: stesso criterio dei lotti (parseFloat), una sola lettura dei prodotti
-  // FIX [MAGAZZINO] 23/11/2026: una voce per prodotto anche se il nome è scritto in modi diversi
-  const _bid=loadBidoni(); const _mappa=_mappaNomiCanonici(prods); const _conGiacenza=new Set(prods.filter(p=>_scQty(p)>0 && !_scLottoTerminato(p,_bid)).map(p=>_nomeChiave(p.nome)));
-  _scNomi=[..._conGiacenza].filter(k=>_mappa.has(k)).map(k=>_mappa.get(k)).sort((a,b)=>String(a).localeCompare(String(b),'it'));
+  // FIX [MAGAZZINO] 30/11/2026: una voce per nome esatto (tolto l'accorpamento delle varianti); niente lotti terminati
+  const _bid=loadBidoni(); const _conGiacenza=new Set(prods.filter(p=>_scQty(p)>0 && !_scLottoTerminato(p,_bid)).map(p=>p.nome));
+  _scNomi=[..._conGiacenza].sort((a,b)=>String(a).localeCompare(String(b),'it'));
   document.getElementById('sc-prod').value='';
   document.getElementById('sc-prod-search').value='';
   document.getElementById('sc-prod-chosen').style.display='none';
@@ -6360,17 +6359,17 @@ function _scLottiAttivi(lotti, bidoni){
 }
 // F3 — lista prodotti filtrata: sostituisce la select nativa
 function scFiltraProdotti(){
-  const q=_nomeChiave(document.getElementById('sc-prod-search').value||'');
+  const q=(document.getElementById('sc-prod-search').value||'').toLowerCase().trim();
   const list=document.getElementById('sc-prod-list');
   if(!list) return;
-  const match = q ? _scNomi.filter(n=>_nomeChiave(n).includes(q)) : _scNomi;
+  const match = q ? _scNomi.filter(n=>String(n).toLowerCase().includes(q)) : _scNomi;
   if(!match.length){
     list.innerHTML='<div style="font-size:13px;color:var(--text3);padding:10px">Nessun prodotto disponibile con questo nome</div>';
     return;
   }
   const _P=loadP(), _B=loadBidoni();
   list.innerHTML=match.slice(0,40).map(n=>{
-    const kn=_nomeChiave(n); const tot=Math.round(_scLottiAttivi(_P.filter(x=>_nomeChiave(x.nome)===kn), _B).reduce((s,x)=>s+Math.max(0,_scQty(x)),0)*1000)/1000;
+    const tot=Math.round(_scLottiAttivi(_P.filter(x=>x.nome===n), _B).reduce((s,x)=>s+Math.max(0,_scQty(x)),0)*1000)/1000;
     return '<button type="button" class="sc-prod-opt" onclick="scScegliProdotto(this.dataset.n)" data-n="'+
       n.replace(/"/g,'&quot;')+'" style="display:flex;width:100%;align-items:center;gap:10px;min-height:48px;'+
       'padding:8px 12px;margin-bottom:5px;background:var(--surface);border:1px solid var(--border);'+
@@ -6462,8 +6461,7 @@ function scaricaSelProd(){
   // I lotti senza scadenza vanno in fondo (non sono confrontabili).
   // FIX [MAGAZZINO] 23/11/2026: solo i lotti attivi (niente terminati); gli scaduti in fondo, mai preselezionati
   const _scad=_scScaduto;
-  const kn=_nomeChiave(nome);   // tutti i lotti del prodotto, comunque sia scritto il nome
-  const prods=_scLottiAttivi(loadP().filter(p=>_nomeChiave(p.nome)===kn))
+  const prods=_scLottiAttivi(loadP().filter(p=>p.nome===nome))
     .sort((a,b)=>{
       const sa=_scad(a), sb=_scad(b); if(sa!==sb) return sa?1:-1;
       if(!a.scadenza && !b.scadenza) return 0;
