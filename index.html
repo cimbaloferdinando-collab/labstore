@@ -11181,7 +11181,7 @@ function _ihcPrevisione(){
     if(livello==='ok' && !(nPersi>0)) return;
     out.push({k, nome:lotti[0].nome, breve:_ihcNomeBreve(lotti), tipo, tasso, settimana:Math.round(tasso*7*10)/10, disp, utili, gg,
       fine:new Date(ora+gg*86400000).toISOString().slice(0,10), finePerScad, persi, nPersi, conf, tot, ref, fornitore:lotti[0].fornitore||'Roche',
-      inOrd:inOrd?inOrd.num:null, livello, motivi, pocoUsato});
+      inOrd:inOrd?inOrd.num:null, livello, motivi, pocoUsato, frigo:lista.filter(d=>!d.inUso).length});   // FIX [MAGAZZINO] 01/12/2026: scorte in frigo sempre indicate
   });
   const ORD={urgente:0, ordina:1, ok:2};
   return out.sort((a,b)=>(ORD[a.livello]-ORD[b.livello]) || (a.gg-b.gg));
@@ -11204,7 +11204,7 @@ function _ihcHtmlPrevisione(){
   const cons=`<a href="#" onclick="event.preventDefault();ihcConsegnaImposta()">consegna ${consegna} gg ✏️</a>`;
   if(!daOrd.length && !poco.length && !scad.length && !scaduti.length) return `<div class="ihcp ok"><b>🛒 Da ordinare</b> · niente da ordinare: tutto ha scorta valida oltre 2 mesi e almeno ${IHC_ORD_MIN_TEST} test ${cons}</div>`;
   const kq=k=>esc(k).replace(/'/g,"\\'");
-  const riga=(x,grigio)=>`<div class="ihcp-r ${grigio?'':x.livello}"><div class="ihcp-t"><b>${esc(x.breve)}</b>${x.livello==='urgente'&&!grigio?'<span class="ihcp-u">urgente</span>':''}<small>${x.motivi.map(esc).join(' · ')} · ${x.tasso>0?'ne usi circa '+_ihcFmtN(x.settimana)+' a settimana':'nessun uso negli ultimi '+IHC_PREV_GIORNI+' giorni'}</small></div>
+  const riga=(x,grigio)=>`<div class="ihcp-r ${grigio?'':x.livello}"><div class="ihcp-t"><b>${esc(x.breve)}</b>${x.livello==='urgente'&&!grigio?'<span class="ihcp-u">urgente</span>':''}<small>${x.motivi.map(esc).join(' · ')}${x.motivi.some(m=>/scorta/.test(m))?'':' · '+(x.frigo?'in frigo: '+x.frigo+' dispenser':'nessuna scorta in frigo')} · ${x.tasso>0?'ne usi circa '+_ihcFmtN(x.settimana)+' a settimana':'nessun uso negli ultimi '+IHC_PREV_GIORNI+' giorni'}</small></div>
       ${x.inOrd?`<span class="ihcp-o">ordinato (${esc(x.inOrd)})</span>`:`<button type="button" class="btn btn-sm" onclick="ihcOrdina(['${kq(x.k)}'])">＋ ${x.conf} conf.</button>`}</div>`;
   let h=`<div class="ihcp"><div class="ihcp-h"><b>🛒 Da ordinare${daOrd.length?' · '+daOrd.length:''}</b>${cons}</div>`;
   h+=`<div class="ihcp-c">Scade entro 2 mesi senza scorta in frigo · meno di ${IHC_ORD_MIN_TEST} test · meno di 4 settimane di consumo</div>`;
