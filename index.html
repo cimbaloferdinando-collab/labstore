@@ -838,6 +838,8 @@ input[type=number]{font-size:16px}
 .ihcp-t small{display:block;color:var(--text3);font-size:11px}
 .ihcp-u{font-size:10px;font-weight:700;color:#fff;background:var(--red);border-radius:4px;padding:0 5px;margin-left:6px}
 .ihcp-o{font-size:11px;color:var(--green);font-weight:600;white-space:nowrap}
+.ihcp-c{font-size:11px;color:var(--text3);margin:-2px 0 4px}
+.ihcp-sez{margin-top:12px;padding-top:8px;border-top:1px dashed var(--orange-bd)}   /* FIX [UI/UX] 01/12/2026: sezioni della lista da ordinare */
 /* FIX [UI/UX]: storico corse IHC */
 .ihcs-n{display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;background:var(--orange);color:#fff;font-size:11px;font-weight:700;margin-left:4px}
 .ihcs-c{border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:10px;background:var(--surface)}
@@ -10856,7 +10858,7 @@ function _renderIhcCorsaHome(){
 function _renderIhcMagHome(){
   const el=document.getElementById('kpi-ihc-mag'); if(!el) return;
   // FIX [MAGAZZINO] 18/11/2026: con la previsione → cosa ordinare (urgenti prima)
-  try{ const pv=_ihcPrevisione().filter(x=>x.livello!=='ok');
+  try{ const pv=_ihcPrevisione().filter(x=>x.livello!=='ok' && !x.pocoUsato);   // FIX [MAGAZZINO] 01/12/2026: i poco usati non contano
     if(pv.length){ el.innerHTML='<div onclick="event.stopPropagation();openIhcMag()" style="cursor:pointer;padding:5px 7px;background:var(--orange-bg);border:1px solid var(--orange-bd);border-radius:6px;font-size:11px;color:var(--text2)">'
       +'<b style="color:var(--orange)">🛒 Da ordinare: '+pv.length+'</b><br>'+pv.slice(0,3).map(x=>(x.livello==='urgente'?'⚠ ':'')+'<b>'+esc(x.breve)+'</b> · '+x.gg+' gg'+(x.inOrd?' (ordinato)':'')).join('<br>')
       +(pv.length>3?'<br><span style="color:var(--text3)">+'+(pv.length-3)+' altri</span>':'')+'</div>'; return; } }catch(e){}
@@ -11116,6 +11118,15 @@ function ihcConsegnaImposta(){
   const n=parseInt(v,10); if(!(n>0&&n<90)){ toast('Valore non valido','error'); return; }
   _setCache('ls_ihc_consegna', String(n)); renderIhcMag();
 }
+// FIX [MAGAZZINO] 01/12/2026: CRITERI "DA ORDINARE" (decisi con Ferdinando). Entra in lista un anticorpo/kit se:
+//  1) tutto quello che hai (in uso + frigo) scade entro 2 mesi → nessuna scorta valida oltre i 2 mesi
+//  2) i test validi (non scaduti) sono meno di 20
+//  3) con il consumo reale bastano meno di 4 settimane (serve per kit e reagenti molto usati)
+//  · esaurito e usato negli ultimi 60 giorni
+// Gli anticorpi senza nessun uso negli ultimi 60 giorni vanno in una sezione a parte ("poco usati"),
+// ciò che è già in un ordine aperto resta visibile come "ordinato", i lotti scaduti ancora in magazzino
+// sono segnalati con il pulsante per smaltirli (e non contano mai come scorta).
+const IHC_ORD_SCAD_GG=60, IHC_ORD_MIN_TEST=20, IHC_ORD_COPERTURA_GG=28;
 function _ihcPrevisione(){
   const prods=loadP(), ihc=(typeof loadIHC==='function')?loadIHC():[], ora=Date.now();
   const nomeDi={}; prods.forEach(p=>{ nomeDi[p.id]=(p.nome||'').trim().toLowerCase(); });
@@ -11125,49 +11136,86 @@ function _ihcPrevisione(){
     [...(v.ant||[]),...(v.kit||[]),...(v.acc||[])].forEach(c=>{ const k=nomeDi[c.prodId]; if(k) uso[k]=(uso[k]||0)+(c.n||0); }); }));
   const giorni=Math.max(14, Math.min(IHC_PREV_GIORNI, primo?(ora-primo)/86400000:IHC_PREV_GIORNI));
   const consegna=_ihcConsegnaGiorni();
+  const limScad=ora+IHC_ORD_SCAD_GG*86400000;
+  const tsScad=s=>s ? new Date(s+'T23:59:59').getTime() : Infinity;
   const ordini=(typeof loadOrd==='function'?loadOrd():[]).filter(o=>o && !['ricevuto','annullato'].includes(o.stato));
   const perNome={};
   prods.filter(p=>p.cat==='IHC' && (parseInt(p.test_tot,10)||0)>0 && _ihcTipo(p)!=='consumabile').forEach(p=>{ const k=(p.nome||'').trim().toLowerCase(); (perNome[k]=perNome[k]||[]).push(p); });
   const out=[];
   Object.entries(perNome).forEach(([k,lotti])=>{
-    const tasso=(uso[k]||0)/giorni; if(!(tasso>0)) return;
-    const lista=_ihcDispenserLista(lotti);   // in uso, poi per scadenza
+    const tipo=_ihcTipo(lotti[0]);
+    const usati=uso[k]||0, tasso=usati/giorni;
+    const lista=_ihcDispenserLista(lotti);   // solo non scaduti: in uso, poi per scadenza
     const disp=lista.reduce((s,d)=>s+d.test,0);
-    // FIX [MAGAZZINO] 23/11/2026: copertura = fino a quando hai test UTILIZZABILI. I lotti si usano uno dopo l'altro
-    // (prima quello in uso, poi per scadenza); se un lotto scade prima di finirlo, si arriva comunque fino alla sua
-    // scadenza (prima si diceva "0 test" anche avendone 20 validi fino al 31/12).
+    // simulazione consumo lotto per lotto (FIX 23/11: si arriva fino alla scadenza di ogni lotto)
     let t=0, utili=0, finePerScad=null; const persi=[];
-    lista.forEach(d=>{
-      const gScad=d.scad ? (new Date(d.scad+'T23:59:59').getTime()-ora)/86400000 : Infinity;
+    if(tasso>0) lista.forEach(d=>{
+      const gScad=(tsScad(d.scad)-ora)/86400000;
       if(gScad<=t){ if(d.test>0) persi.push({lotto:d.lotto, scad:d.scad, test:d.test, usati:0, tot:d.test}); return; }
       const durata=d.test/tasso;
       if(t+durata<=gScad){ t+=durata; utili+=d.test; finePerScad=null; }
-      else { const usati=Math.max(0, Math.min(d.test, Math.round(tasso*(gScad-t)))); if(d.test-usati>0) persi.push({lotto:d.lotto, scad:d.scad, test:d.test-usati, usati, tot:d.test});
-        utili+=usati; t=gScad; finePerScad=d.scad; }
+      else { const u=Math.max(0, Math.min(d.test, Math.round(tasso*(gScad-t)))); if(d.test-u>0) persi.push({lotto:d.lotto, scad:d.scad, test:d.test-u, usati:u, tot:d.test});
+        utili+=u; t=gScad; finePerScad=d.scad; }
     });
     const nPersi=persi.reduce((s,x)=>s+x.test,0);
-    const gg=t;
+    // criteri
+    const esaurito=!lista.length;
+    const scadUltima=lista.reduce((m,d)=>tsScad(d.scad)>m?tsScad(d.scad):m, 0);
+    const tuttoScade=!esaurito && scadUltima<=limScad;                       // 1) niente valido oltre 2 mesi
+    const pochiTest=!esaurito && disp<IHC_ORD_MIN_TEST;                       // 2) meno di 20 test
+    const poca=!esaurito && tasso>0 && !finePerScad && t<IHC_ORD_COPERTURA_GG; // 3) meno di 4 settimane di consumo
+    const dataUltima=lista.map(d=>d.scad).filter(Boolean).sort().slice(-1)[0]||null;
+    const motivi=[];
+    if(esaurito){ if(!(usati>0)) return; motivi.push('esaurito'); }
+    if(tuttoScade) motivi.push(lista.length>1 ? 'tutti i lotti scadono entro il '+_ihcFmtD(dataUltima)+', nessuna scorta valida oltre' : 'scade il '+_ihcFmtD(dataUltima)+', nessuna scorta in frigo');
+    if(pochiTest) motivi.push(disp+' test rimasti (meno di '+IHC_ORD_MIN_TEST+')');
+    if(poca) motivi.push('col consumo attuale bastano ~'+Math.floor(t)+' giorni');
+    const gg = esaurito ? 0 : tasso>0 ? Math.floor(t) : Math.max(0, Math.floor((scadUltima-ora)/86400000));
+    const pocoUsato = tipo==='anticorpo' && !(usati>0) && !esaurito;
     const tot=parseInt(lotti[0].test_tot,10)||50;
-    const conf=Math.max(1, Math.ceil(Math.max(0, tasso*IHC_PREV_COPRI-utili)/tot));
+    const conf = tasso>0 ? Math.max(1, Math.ceil(Math.max(0, tasso*IHC_PREV_COPRI-utili)/tot)) : 1;
     const ref=String((lotti.find(p=>p.barcode)||{}).barcode||'').trim();
     const inOrd=ordini.find(o=>(o.righe||[]).some(r=>{ const n=String(r.nome||'').trim().toLowerCase(); return n===k || (ref && String(r.note||'').includes(ref)); }));
-    const livello = gg<=consegna+3 ? 'urgente' : gg<=consegna+IHC_PREV_MARGINE ? 'ordina' : 'ok';
-    out.push({k, nome:lotti[0].nome, breve:_ihcNomeBreve(lotti), tipo:_ihcTipo(lotti[0]), tasso, settimana:Math.round(tasso*7*10)/10, disp, utili, gg:Math.floor(gg), fine:new Date(ora+gg*86400000).toISOString().slice(0,10), finePerScad, persi, nPersi, conf, tot, ref, fornitore:lotti[0].fornitore||'Roche', inOrd:inOrd?inOrd.num:null, livello});
+    const livello = !motivi.length ? 'ok'
+      : (esaurito || gg<=consegna+3 || disp<=5) && !pocoUsato ? 'urgente' : 'ordina';
+    if(livello==='ok' && !(nPersi>0)) return;
+    out.push({k, nome:lotti[0].nome, breve:_ihcNomeBreve(lotti), tipo, tasso, settimana:Math.round(tasso*7*10)/10, disp, utili, gg,
+      fine:new Date(ora+gg*86400000).toISOString().slice(0,10), finePerScad, persi, nPersi, conf, tot, ref, fornitore:lotti[0].fornitore||'Roche',
+      inOrd:inOrd?inOrd.num:null, livello, motivi, pocoUsato});
   });
   const ORD={urgente:0, ordina:1, ok:2};
   return out.sort((a,b)=>(ORD[a.livello]-ORD[b.livello]) || (a.gg-b.gg));
 }
+// lotti scaduti ancora in magazzino (anticorpi e kit): da smaltire, non contano come scorta
+function _ihcScadutiInMagazzino(){
+  const per=_ihcGruppi(), out=[];
+  Object.entries(per).forEach(([k,lotti])=>{
+    if(_ihcTipo(lotti[0])==='consumabile') return;
+    const sc=lotti.filter(p=>(parseFloat(p.qty)||0)>0 && _ihcScaduto(p));
+    if(sc.length) out.push({k, breve:_ihcNomeBreve(lotti), lotti:sc});
+  });
+  return out.sort((a,b)=>a.breve.localeCompare(b.breve,'it'));
+}
 function _ihcHtmlPrevisione(){
   let lista=[]; try{ lista=_ihcPrevisione(); }catch(e){ return ''; }
-  const daOrd=lista.filter(x=>x.livello!=='ok'), scad=lista.filter(x=>x.nPersi>0);
+  let scaduti=[]; try{ scaduti=_ihcScadutiInMagazzino(); }catch(e){}
+  const daOrd=lista.filter(x=>x.livello!=='ok' && !x.pocoUsato), poco=lista.filter(x=>x.livello!=='ok' && x.pocoUsato), scad=lista.filter(x=>x.nPersi>0);
   const consegna=_ihcConsegnaGiorni();
-  if(!daOrd.length && !scad.length) return `<div class="ihcp ok"><b>🛒 Previsione</b> · niente da ordinare nei prossimi ${consegna+IHC_PREV_MARGINE} giorni <a href="#" onclick="event.preventDefault();ihcConsegnaImposta()">consegna ${consegna} gg ✏️</a></div>`;
+  const cons=`<a href="#" onclick="event.preventDefault();ihcConsegnaImposta()">consegna ${consegna} gg ✏️</a>`;
+  if(!daOrd.length && !poco.length && !scad.length && !scaduti.length) return `<div class="ihcp ok"><b>🛒 Da ordinare</b> · niente da ordinare: tutto ha scorta valida oltre 2 mesi e almeno ${IHC_ORD_MIN_TEST} test ${cons}</div>`;
+  const kq=k=>esc(k).replace(/'/g,"\\'");
+  const riga=(x,grigio)=>`<div class="ihcp-r ${grigio?'':x.livello}"><div class="ihcp-t"><b>${esc(x.breve)}</b>${x.livello==='urgente'&&!grigio?'<span class="ihcp-u">urgente</span>':''}<small>${x.motivi.map(esc).join(' · ')} · ${x.tasso>0?'ne usi circa '+_ihcFmtN(x.settimana)+' a settimana':'nessun uso negli ultimi '+IHC_PREV_GIORNI+' giorni'}</small></div>
+      ${x.inOrd?`<span class="ihcp-o">ordinato (${esc(x.inOrd)})</span>`:`<button type="button" class="btn btn-sm" onclick="ihcOrdina(['${kq(x.k)}'])">＋ ${x.conf} conf.</button>`}</div>`;
+  let h=`<div class="ihcp"><div class="ihcp-h"><b>🛒 Da ordinare${daOrd.length?' · '+daOrd.length:''}</b>${cons}</div>`;
+  h+=`<div class="ihcp-c">Scade entro 2 mesi senza scorta in frigo · meno di ${IHC_ORD_MIN_TEST} test · meno di 4 settimane di consumo</div>`;
+  h+=daOrd.length ? daOrd.map(x=>riga(x,false)).join('') : '<div class="ihcp-c" style="padding:4px 0">Nessun anticorpo o kit usato di recente da ordinare.</div>';
   const daCreare=daOrd.filter(x=>!x.inOrd);
-  let h=`<div class="ihcp"><div class="ihcp-h"><b>🛒 Da ordinare${daOrd.length?' · '+daOrd.length:''}</b><a href="#" onclick="event.preventDefault();ihcConsegnaImposta()">consegna ${consegna} gg ✏️</a></div>`;
-  h+=daOrd.map(x=>`<div class="ihcp-r ${x.livello}"><div class="ihcp-t"><b>${esc(x.breve)}</b>${x.livello==='urgente'?'<span class="ihcp-u">urgente</span>':''}<small>${x.disp} test in magazzino · ne usi circa ${_ihcFmtN(x.settimana)} a settimana → ${x.finePerScad?'validi fino al '+esc(_ihcFmtD(x.finePerScad))+' (poi scadono)':'bastano fino al '+esc(_ihcFmtD(x.fine))} · tra ${x.gg} giorni</small></div>
-      ${x.inOrd?`<span class="ihcp-o">ordinato (${esc(x.inOrd)})</span>`:`<button type="button" class="btn btn-sm" onclick="ihcOrdina(['${esc(x.k).replace(/'/g,"\\'")}'])">＋ ${x.conf} conf.</button>`}</div>`).join('');
   if(daCreare.length>1) h+=`<button type="button" class="btn btn-sm btn-primary" style="margin-top:8px" onclick="ihcOrdina(${esc(JSON.stringify(daCreare.map(x=>x.k)))})">🛒 Un ordine con tutti (${daCreare.length})</button>`;
-  if(scad.length) h+=`<div class="ihcp-h" style="margin-top:10px"><b>⏳ Scadranno inutilizzati</b></div>`+scad.map(x=>`<div class="ihcp-r"><div class="ihcp-t"><b>${esc(x.breve)}</b><small>${x.persi.map(p=>'lotto '+esc(p.lotto||'—')+' scade il '+esc(_ihcFmtD(p.scad))+': di '+p.tot+' test ne userai circa '+p.usati+', <b>'+p.test+' da buttare</b>').join(' · ')} (ne usi circa ${_ihcFmtN(x.settimana)} a settimana)</small></div></div>`).join('');
+  if(poco.length) h+=`<div class="ihcp-h ihcp-sez"><b>💤 In scadenza, poco usati · ${poco.length}</b></div><div class="ihcp-c">Nessun uso negli ultimi ${IHC_PREV_GIORNI} giorni: ordina solo se servono.</div>`+poco.map(x=>riga(x,true)).join('');
+  if(scaduti.length) h+=`<div class="ihcp-h ihcp-sez"><b style="color:var(--red)">⛔ Scaduti ancora in magazzino · ${scaduti.length}</b></div><div class="ihcp-c">Non contano come scorta e la BenchMark li rifiuta.</div>`
+    +scaduti.map(x=>`<div class="ihcp-r"><div class="ihcp-t"><b>${esc(x.breve)}</b><small>${x.lotti.map(p=>(p.lotto?'lotto '+esc(p.lotto):'senza lotto')+' · scaduto il '+esc(_ihcFmtD(p.scadenza))+(parseFloat(p.qty)>1?' · ×'+esc(String(p.qty)):'')).join(' · ')}</small></div>
+      <button type="button" class="btn btn-sm btn-danger" onclick="ihcSmaltisciScaduti('${kq(x.k)}')">Smaltisci</button></div>`).join('');
+  if(scad.length) h+=`<div class="ihcp-h ihcp-sez"><b>⏳ Scadranno inutilizzati</b></div>`+scad.map(x=>`<div class="ihcp-r"><div class="ihcp-t"><b>${esc(x.breve)}</b><small>${x.persi.map(p=>'lotto '+esc(p.lotto||'—')+' scade il '+esc(_ihcFmtD(p.scad))+': di '+p.tot+' test ne userai circa '+p.usati+', <b>'+p.test+' da buttare</b>').join(' · ')} (ne usi circa ${_ihcFmtN(x.settimana)} a settimana)</small></div></div>`).join('');
   return h+'</div>';
 }
 function ihcOrdina(chiavi){
