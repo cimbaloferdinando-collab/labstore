@@ -839,6 +839,8 @@ input[type=number]{font-size:16px}
 .ihcp-u{font-size:10px;font-weight:700;color:#fff;background:var(--red);border-radius:4px;padding:0 5px;margin-left:6px}
 .ihcp-o{font-size:11px;color:var(--green);font-weight:600;white-space:nowrap}
 .ihcp-c{font-size:11px;color:var(--text3);margin:-2px 0 4px}
+.ihcp-b{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.ihcp-no{color:var(--text3)}
 .ihcp-sez{margin-top:12px;padding-top:8px;border-top:1px dashed var(--orange-bd)}   /* FIX [UI/UX] 01/12/2026: sezioni della lista da ordinare */
 /* FIX [UI/UX]: storico corse IHC */
 .ihcs-n{display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;background:var(--orange);color:#fff;font-size:11px;font-weight:700;margin-left:4px}
@@ -4386,6 +4388,24 @@ async function _registraTombCondivisi(t, ids){
   }
   return false;
 }
+// FIX [INFRASTRUTTURA] 01/12/2026: IMPOSTAZIONI CONDIVISE tra dispositivi (riga 'impostazioni' di waste_state,
+// nessuna tabella nuova). Es. anticorpi da non riordinare. Lette a ogni sync, scritte rileggendo e unendo.
+var LS_IMPOST='ls_impostazioni_cond';
+function _impost(){ const v=_getCache(LS_IMPOST,'{}'); return (v && typeof v==='object' && !Array.isArray(v)) ? v : {}; }
+async function _leggiImpost(){
+  const rows=await _supaFetchUno('waste_state','GET',null,'?id=eq.impostazioni');
+  if(!Array.isArray(rows)) return false;
+  const d=rows[0] && rows[0].data; const nuovo=(d && typeof d==='object' && !Array.isArray(d)) ? d : {};
+  const cambiato=JSON.stringify(nuovo)!==JSON.stringify(_impost());
+  _setCache(LS_IMPOST, nuovo);
+  return cambiato;
+}
+async function _salvaImpost(modifica){
+  try{ await _leggiImpost(); }catch(e){}
+  const cur=JSON.parse(JSON.stringify(_impost())); modifica(cur); _setCache(LS_IMPOST, cur);
+  const r=await _supaFetchUno('waste_state','POST',[{id:'impostazioni', data:cur}],'?on_conflict=id');
+  return r!==null;
+}
 function _salvaStatoSync(){
   try{ localStorage.setItem(LS_SYNC_OUTBOX, JSON.stringify(_ob())); }catch(e){}
   try{
@@ -4571,6 +4591,7 @@ var _pullHaCambiato=false;
 async function _pullTutto(){
   let ok=true;
   try{ await _leggiTombCondivisi(); }catch(e){}   // FIX [INFRASTRUTTURA] 30/11/2026: elenco cancellazioni condiviso, prima delle tabelle
+  try{ if(await _leggiImpost()) _pullHaCambiato=true; }catch(e){}   // FIX [INFRASTRUTTURA] 01/12/2026: impostazioni condivise
   for(const [t,key] of SYNC_TABELLE){
     try{
       const cloud=await _scaricaTabella(t);
@@ -10858,7 +10879,7 @@ function _renderIhcCorsaHome(){
 function _renderIhcMagHome(){
   const el=document.getElementById('kpi-ihc-mag'); if(!el) return;
   // FIX [MAGAZZINO] 18/11/2026: con la previsione → cosa ordinare (urgenti prima)
-  try{ const pv=_ihcPrevisione().filter(x=>x.livello!=='ok' && !x.pocoUsato);   // FIX [MAGAZZINO] 01/12/2026: i poco usati non contano
+  try{ const pv=_ihcPrevisione().filter(x=>x.livello!=='ok' && !x.pocoUsato && !x.nonRiordinare);   // FIX [MAGAZZINO] 01/12/2026: i poco usati non contano
     if(pv.length){ el.innerHTML='<div onclick="event.stopPropagation();openIhcMag()" style="cursor:pointer;padding:5px 7px;background:var(--orange-bg);border:1px solid var(--orange-bd);border-radius:6px;font-size:11px;color:var(--text2)">'
       +'<b style="color:var(--orange)">🛒 Da ordinare: '+pv.length+'</b><br>'+pv.slice(0,3).map(x=>(x.livello==='urgente'?'⚠ ':'')+'<b>'+esc(x.breve)+'</b> · '+x.gg+' gg'+(x.inOrd?' (ordinato)':'')).join('<br>')
       +(pv.length>3?'<br><span style="color:var(--text3)">+'+(pv.length-3)+' altri</span>':'')+'</div>'; return; } }catch(e){}
@@ -11181,7 +11202,8 @@ function _ihcPrevisione(){
     if(livello==='ok' && !(nPersi>0)) return;
     out.push({k, nome:lotti[0].nome, breve:_ihcNomeBreve(lotti), tipo, tasso, settimana:Math.round(tasso*7*10)/10, disp, utili, gg,
       fine:new Date(ora+gg*86400000).toISOString().slice(0,10), finePerScad, persi, nPersi, conf, tot, ref, fornitore:lotti[0].fornitore||'Roche',
-      inOrd:inOrd?inOrd.num:null, livello, motivi, pocoUsato, frigo:lista.filter(d=>!d.inUso).length});   // FIX [MAGAZZINO] 01/12/2026: scorte in frigo sempre indicate
+      inOrd:inOrd?inOrd.num:null, livello, motivi, pocoUsato, frigo:lista.filter(d=>!d.inUso).length,
+      nonRiordinare:!!((_impost().ihc_non_ordinare||{})[k])});   // FIX [MAGAZZINO] 01/12/2026: scelto di non riordinarlo   // FIX [MAGAZZINO] 01/12/2026: scorte in frigo sempre indicate
   });
   const ORD={urgente:0, ordina:1, ok:2};
   return out.sort((a,b)=>(ORD[a.livello]-ORD[b.livello]) || (a.gg-b.gg));
@@ -11199,24 +11221,35 @@ function _ihcScadutiInMagazzino(){
 function _ihcHtmlPrevisione(){
   let lista=[]; try{ lista=_ihcPrevisione(); }catch(e){ return ''; }
   let scaduti=[]; try{ scaduti=_ihcScadutiInMagazzino(); }catch(e){}
-  const daOrd=lista.filter(x=>x.livello!=='ok' && !x.pocoUsato), poco=lista.filter(x=>x.livello!=='ok' && x.pocoUsato), scad=lista.filter(x=>x.nPersi>0);
+  const attivi=lista.filter(x=>x.livello!=='ok' && !x.nonRiordinare), esclusi=lista.filter(x=>x.livello!=='ok' && x.nonRiordinare);
+  const daOrd=attivi.filter(x=>!x.pocoUsato), poco=attivi.filter(x=>x.pocoUsato), scad=lista.filter(x=>x.nPersi>0);
   const consegna=_ihcConsegnaGiorni();
   const cons=`<a href="#" onclick="event.preventDefault();ihcConsegnaImposta()">consegna ${consegna} gg ✏️</a>`;
-  if(!daOrd.length && !poco.length && !scad.length && !scaduti.length) return `<div class="ihcp ok"><b>🛒 Da ordinare</b> · niente da ordinare: tutto ha scorta valida oltre 2 mesi e almeno ${IHC_ORD_MIN_TEST} test ${cons}</div>`;
+  if(!daOrd.length && !poco.length && !esclusi.length && !scad.length && !scaduti.length) return `<div class="ihcp ok"><b>🛒 Da ordinare</b> · niente da ordinare: tutto ha scorta valida oltre 2 mesi e almeno ${IHC_ORD_MIN_TEST} test ${cons}</div>`;
   const kq=k=>esc(k).replace(/'/g,"\\'");
   const riga=(x,grigio)=>`<div class="ihcp-r ${grigio?'':x.livello}"><div class="ihcp-t"><b>${esc(x.breve)}</b>${x.livello==='urgente'&&!grigio?'<span class="ihcp-u">urgente</span>':''}<small>${x.motivi.map(esc).join(' · ')}${x.motivi.some(m=>/scorta/.test(m))?'':' · '+(x.frigo?'in frigo: '+x.frigo+' dispenser':'nessuna scorta in frigo')} · ${x.tasso>0?'ne usi circa '+_ihcFmtN(x.settimana)+' a settimana':'nessun uso negli ultimi '+IHC_PREV_GIORNI+' giorni'}</small></div>
-      ${x.inOrd?`<span class="ihcp-o">ordinato (${esc(x.inOrd)})</span>`:`<button type="button" class="btn btn-sm" onclick="ihcOrdina(['${kq(x.k)}'])">＋ ${x.conf} conf.</button>`}</div>`;
+      ${x.inOrd?`<span class="ihcp-o">ordinato (${esc(x.inOrd)})</span>`:`<span class="ihcp-b"><button type="button" class="btn btn-sm" onclick="ihcOrdina(['${kq(x.k)}'])">＋ ${x.conf} conf.</button><button type="button" class="btn btn-sm ihcp-no" title="Non riordinare" onclick="ihcNonRiordinare('${kq(x.k)}',true)">Non ordinare</button></span>`}</div>`;
   let h=`<div class="ihcp"><div class="ihcp-h"><b>🛒 Da ordinare${daOrd.length?' · '+daOrd.length:''}</b>${cons}</div>`;
   h+=`<div class="ihcp-c">Scade entro 2 mesi senza scorta in frigo · meno di ${IHC_ORD_MIN_TEST} test · meno di 4 settimane di consumo</div>`;
   h+=daOrd.length ? daOrd.map(x=>riga(x,false)).join('') : '<div class="ihcp-c" style="padding:4px 0">Nessun anticorpo o kit usato di recente da ordinare.</div>';
   const daCreare=daOrd.filter(x=>!x.inOrd);
   if(daCreare.length>1) h+=`<button type="button" class="btn btn-sm btn-primary" style="margin-top:8px" onclick="ihcOrdina(${esc(JSON.stringify(daCreare.map(x=>x.k)))})">🛒 Un ordine con tutti (${daCreare.length})</button>`;
   if(poco.length) h+=`<div class="ihcp-h ihcp-sez"><b>💤 In scadenza, poco usati · ${poco.length}</b></div><div class="ihcp-c">Nessun uso negli ultimi ${IHC_PREV_GIORNI} giorni: ordina solo se servono.</div>`+poco.map(x=>riga(x,true)).join('');
+  if(esclusi.length) h+=`<div class="ihcp-h ihcp-sez"><b>🚫 Non da riordinare · ${esclusi.length}</b></div><div class="ihcp-c">Hai scelto di non riordinarli: si usano fino a esaurimento o scadenza.</div>`
+    +esclusi.map(x=>`<div class="ihcp-r"><div class="ihcp-t"><b>${esc(x.breve)}</b><small>${x.motivi.map(esc).join(' · ')}</small></div>
+      <button type="button" class="btn btn-sm" onclick="ihcNonRiordinare('${kq(x.k)}',false)">Rimetti in lista</button></div>`).join('');
   if(scaduti.length) h+=`<div class="ihcp-h ihcp-sez"><b style="color:var(--red)">⛔ Scaduti ancora in magazzino · ${scaduti.length}</b></div><div class="ihcp-c">Non contano come scorta e la BenchMark li rifiuta.</div>`
     +scaduti.map(x=>`<div class="ihcp-r"><div class="ihcp-t"><b>${esc(x.breve)}</b><small>${x.lotti.map(p=>(p.lotto?'lotto '+esc(p.lotto):'senza lotto')+' · scaduto il '+esc(_ihcFmtD(p.scadenza))+(parseFloat(p.qty)>1?' · ×'+esc(String(p.qty)):'')).join(' · ')}</small></div>
       <button type="button" class="btn btn-sm btn-danger" onclick="ihcSmaltisciScaduti('${kq(x.k)}')">Smaltisci</button></div>`).join('');
   if(scad.length) h+=`<div class="ihcp-h ihcp-sez"><b>⏳ Scadranno inutilizzati</b></div>`+scad.map(x=>`<div class="ihcp-r"><div class="ihcp-t"><b>${esc(x.breve)}</b><small>${x.persi.map(p=>'lotto '+esc(p.lotto||'—')+' scade il '+esc(_ihcFmtD(p.scad))+': di '+p.tot+' test ne userai circa '+p.usati+', <b>'+p.test+' da buttare</b>').join(' · ')} (ne usi circa ${_ihcFmtN(x.settimana)} a settimana)</small></div></div>`).join('');
   return h+'</div>';
+}
+// FIX [MAGAZZINO] 01/12/2026: "Non ordinare" — l'anticorpo esce dalla lista Da ordinare (scelta condivisa tra i dispositivi)
+async function ihcNonRiordinare(k, si){
+  const ok=await _salvaImpost(o=>{ o.ihc_non_ordinare=o.ihc_non_ordinare||{}; if(si) o.ihc_non_ordinare[k]=new Date().toISOString(); else delete o.ihc_non_ordinare[k]; });
+  toast(si ? 'Tolto dalla lista Da ordinare' : 'Rimesso nella lista Da ordinare', ok?'success':'warn');
+  if(!ok) toast('Salvato solo su questo dispositivo: verrà perso alla prossima sync se resti offline','warn');
+  try{ renderIhcMag(); }catch(e){} try{ _renderIhcMagHome(); }catch(e){}
 }
 function ihcOrdina(chiavi){
   let lista=[]; try{ lista=_ihcPrevisione().filter(x=>chiavi.includes(x.k)); }catch(e){}
