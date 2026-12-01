@@ -17153,7 +17153,8 @@ function _impxParseQta(val) {
 }
 
 // FIX [TRACCIABILITÀ] 01/12/2026: dal 1° dicembre 2026 gli espettorati si processano come CITOINCLUSI
-// → vanno in ISTOLOGIA (decisione del laboratorio). I casi con data precedente restano citologia.
+// → vanno in ISTOLOGIA (decisione del laboratorio). Conta il giorno dell'IMPORTAZIONE, non la data del caso
+// (si importano anche casi accettati il giorno prima). I casi già registrati non vengono toccati.
 const _IMPX_ESPETTORATO_ISTO_DAL = '2026-12-01';
 function _impxDetectTipo(descRaw, anno, dataIso) {
   // Ritorna {tipo: 'istologia'|'citologia', conf: 'high'|'low'}
@@ -17161,8 +17162,9 @@ function _impxDetectTipo(descRaw, anno, dataIso) {
   // parole chiave di CITOLOGIA (strisci, liquidi, agoaspirati).
   if (!descRaw) return { tipo: 'istologia', conf: 'low' };
   const d = String(descRaw).toLowerCase();
-  // espettorato con data dal 01/12/2026 (o senza data = importazione di oggi in poi) → citoincluso, istologia
-  const espettIsto = !dataIso || String(dataIso).slice(0, 10) >= _IMPX_ESPETTORATO_ISTO_DAL;
+  // espettorato importato dal 01/12/2026 in poi → citoincluso, istologia (qualunque sia la data del caso)
+  const _oggi = new Date(); const oggiIso = _oggi.getFullYear()+'-'+String(_oggi.getMonth()+1).padStart(2,'0')+'-'+String(_oggi.getDate()).padStart(2,'0');
+  const espettIsto = oggiIso >= _IMPX_ESPETTORATO_ISTO_DAL;
   // Match parola chiave citologia
   for (const kw of _IMPX_CITO_KEYWORDS) {
     if (espettIsto && /^espettorat/.test(kw)) continue;
