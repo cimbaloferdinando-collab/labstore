@@ -17152,14 +17152,20 @@ function _impxParseQta(val) {
   return { n: 1, extraDesc: s };
 }
 
-function _impxDetectTipo(descRaw, anno) {
+// FIX [TRACCIABILITÀ] 01/12/2026: dal 1° dicembre 2026 gli espettorati si processano come CITOINCLUSI
+// → vanno in ISTOLOGIA (decisione del laboratorio). I casi con data precedente restano citologia.
+const _IMPX_ESPETTORATO_ISTO_DAL = '2026-12-01';
+function _impxDetectTipo(descRaw, anno, dataIso) {
   // Ritorna {tipo: 'istologia'|'citologia', conf: 'high'|'low'}
   // REGOLA: tutto è ISTOLOGIA tranne quando la descrizione contiene
   // parole chiave di CITOLOGIA (strisci, liquidi, agoaspirati).
   if (!descRaw) return { tipo: 'istologia', conf: 'low' };
   const d = String(descRaw).toLowerCase();
+  // espettorato con data dal 01/12/2026 (o senza data = importazione di oggi in poi) → citoincluso, istologia
+  const espettIsto = !dataIso || String(dataIso).slice(0, 10) >= _IMPX_ESPETTORATO_ISTO_DAL;
   // Match parola chiave citologia
   for (const kw of _IMPX_CITO_KEYWORDS) {
+    if (espettIsto && /^espettorat/.test(kw)) continue;
     if (d.includes(kw)) {
       return { tipo: 'citologia', conf: 'high' };
     }
@@ -17333,7 +17339,7 @@ function _impxProcessRows(rawRows, sheetName) {
       descrizione = descrizione ? (qtaParsed.extraDesc + ' — ' + descrizione) : qtaParsed.extraDesc;
     }
 
-    const tipoDet = _impxDetectTipo(descrizione, anno);
+    const tipoDet = _impxDetectTipo(descrizione, anno, dataIso);
 
     // Per le consulenze NON aggiungo "(consulenza)" alla provenienza (lo dice già il badge);
     // tengo solo il nome cliente. Per gli altri, mantengo "(tipologia)".
