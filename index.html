@@ -10881,9 +10881,15 @@ function _renderIhcMagHome(){
   const el=document.getElementById('kpi-ihc-mag'); if(!el) return;
   // FIX [MAGAZZINO] 18/11/2026: con la previsione → cosa ordinare (urgenti prima)
   try{ const pv=_ihcPrevisione().filter(x=>x.livello!=='ok' && !x.pocoUsato && !x.nonRiordinare);   // FIX [MAGAZZINO] 01/12/2026: i poco usati non contano
-    if(pv.length){ el.innerHTML='<div onclick="event.stopPropagation();openIhcMag()" style="cursor:pointer;padding:5px 7px;background:var(--orange-bg);border:1px solid var(--orange-bd);border-radius:6px;font-size:11px;color:var(--text2)">'
-      +'<b style="color:var(--orange)">🛒 Da ordinare: '+pv.length+'</b><br>'+pv.slice(0,3).map(x=>(x.livello==='urgente'?'⚠ ':'')+'<b>'+esc(x.breve)+'</b> · '+x.gg+' gg'+(x.inOrd?' (ordinato)':'')).join('<br>')
-      +(pv.length>3?'<br><span style="color:var(--text3)">+'+(pv.length-3)+' altri</span>':'')+'</div>'; return; } }catch(e){}
+    // FIX [MAGAZZINO] 02/12/2026: quello già in un ordine aperto non è più "da ordinare": si conta a parte come in arrivo
+    const fare=pv.filter(x=>!x.inOrd), arrivo=pv.filter(x=>x.inOrd);
+    const nOrd=[...new Set(arrivo.map(x=>x.inOrd))].join(', ');
+    if(fare.length){ el.innerHTML='<div onclick="event.stopPropagation();openIhcMag()" style="cursor:pointer;padding:5px 7px;background:var(--orange-bg);border:1px solid var(--orange-bd);border-radius:6px;font-size:11px;color:var(--text2)">'
+      +'<b style="color:var(--orange)">🛒 Da ordinare: '+fare.length+'</b><br>'+fare.slice(0,3).map(x=>(x.livello==='urgente'?'⚠ ':'')+'<b>'+esc(x.breve)+'</b> · '+x.gg+' gg').join('<br>')
+      +(fare.length>3?'<br><span style="color:var(--text3)">+'+(fare.length-3)+' altri</span>':'')
+      +(arrivo.length?'<br><span style="color:var(--green)">🚚 '+arrivo.length+' già ordinat'+(arrivo.length===1?'o':'i')+' ('+esc(nOrd)+')</span>':'')+'</div>'; return; }
+    if(arrivo.length){ el.innerHTML='<div onclick="event.stopPropagation();openIhcMag()" style="cursor:pointer;padding:5px 7px;background:var(--green-bg,#ecfdf5);border:1px solid var(--green-bd,#a7f3d0);border-radius:6px;font-size:11px;color:var(--text2)">'
+      +'<b style="color:var(--green)">🚚 Ordinato · in arrivo '+arrivo.length+'</b> ('+esc(nOrd)+')<br>'+arrivo.slice(0,3).map(x=>esc(x.breve)).join(', ')+(arrivo.length>3?' +'+(arrivo.length-3):'')+'</div>'; return; } }catch(e){}
   let lista=[]; try{ lista=_ihcStatoMagazzino().filter(g=>g.basso); }catch(e){}
   if(!lista.length){ el.innerHTML=''; return; }
   lista.sort((a,b)=>((a.copertura??9999)-(b.copertura??9999)) || (a.test-b.test));
@@ -11223,18 +11229,21 @@ function _ihcHtmlPrevisione(){
   let lista=[]; try{ lista=_ihcPrevisione(); }catch(e){ return ''; }
   let scaduti=[]; try{ scaduti=_ihcScadutiInMagazzino(); }catch(e){}
   const attivi=lista.filter(x=>x.livello!=='ok' && !x.nonRiordinare), esclusi=lista.filter(x=>x.livello!=='ok' && x.nonRiordinare);
-  const daOrd=attivi.filter(x=>!x.pocoUsato), poco=attivi.filter(x=>x.pocoUsato), scad=lista.filter(x=>x.nPersi>0);
+  const tuttiDaOrd=attivi.filter(x=>!x.pocoUsato), poco=attivi.filter(x=>x.pocoUsato), scad=lista.filter(x=>x.nPersi>0);
+  // FIX [MAGAZZINO] 02/12/2026: quelli già in un ordine aperto vanno in "Già ordinati" e non contano
+  const daOrd=tuttiDaOrd.filter(x=>!x.inOrd), ordinati=tuttiDaOrd.filter(x=>x.inOrd);
   const consegna=_ihcConsegnaGiorni();
   const cons=`<a href="#" onclick="event.preventDefault();ihcConsegnaImposta()">consegna ${consegna} gg ✏️</a>`;
-  if(!daOrd.length && !poco.length && !esclusi.length && !scad.length && !scaduti.length) return `<div class="ihcp ok"><b>🛒 Da ordinare</b> · niente da ordinare: tutto ha scorta valida oltre 2 mesi e almeno ${IHC_ORD_MIN_TEST} test ${cons}</div>`;
+  if(!daOrd.length && !ordinati.length && !poco.length && !esclusi.length && !scad.length && !scaduti.length) return `<div class="ihcp ok"><b>🛒 Da ordinare</b> · niente da ordinare: tutto ha scorta valida oltre 2 mesi e almeno ${IHC_ORD_MIN_TEST} test ${cons}</div>`;
   const kq=k=>esc(k).replace(/'/g,"\\'");
   const riga=(x,grigio)=>`<div class="ihcp-r ${grigio?'':x.livello}"><div class="ihcp-t"><b>${esc(x.breve)}</b>${x.livello==='urgente'&&!grigio?'<span class="ihcp-u">urgente</span>':''}<small>${x.motivi.map(esc).join(' · ')}${x.motivi.some(m=>/scorta/.test(m))?'':' · '+(x.frigo?'in frigo: '+x.frigo+' dispenser':'nessuna scorta in frigo')} · ${x.tasso>0?'ne usi circa '+_ihcFmtN(x.settimana)+' a settimana':'nessun uso negli ultimi '+IHC_PREV_GIORNI+' giorni'}</small></div>
       ${x.inOrd?`<span class="ihcp-o">ordinato (${esc(x.inOrd)})</span>`:`<span class="ihcp-b"><button type="button" class="btn btn-sm" onclick="ihcOrdina(['${kq(x.k)}'])">＋ ${x.conf} conf.</button><button type="button" class="btn btn-sm ihcp-no" title="Non riordinare" onclick="ihcNonRiordinare('${kq(x.k)}',true)">Non ordinare</button></span>`}</div>`;
   let h=`<div class="ihcp"><div class="ihcp-h"><b>🛒 Da ordinare${daOrd.length?' · '+daOrd.length:''}</b>${cons}</div>`;
   h+=`<div class="ihcp-c">Scade entro 2 mesi senza scorta in frigo · meno di ${IHC_ORD_MIN_TEST} test · meno di 4 settimane di consumo</div>`;
-  h+=daOrd.length ? daOrd.map(x=>riga(x,false)).join('') : '<div class="ihcp-c" style="padding:4px 0">Nessun anticorpo o kit usato di recente da ordinare.</div>';
+  h+=daOrd.length ? daOrd.map(x=>riga(x,false)).join('') : `<div class="ihcp-c" style="padding:4px 0">${ordinati.length?'✓ Hai già ordinato tutto quello che serviva.':'Nessun anticorpo o kit usato di recente da ordinare.'}</div>`;
   const daCreare=daOrd.filter(x=>!x.inOrd);
   if(daCreare.length>1) h+=`<button type="button" class="btn btn-sm btn-primary" style="margin-top:8px" onclick="ihcOrdina(${esc(JSON.stringify(daCreare.map(x=>x.k)))})">🛒 Un ordine con tutti (${daCreare.length})</button>`;
+  if(ordinati.length) h+=`<div class="ihcp-h ihcp-sez"><b style="color:var(--green)">🚚 Già ordinati · ${ordinati.length}</b></div><div class="ihcp-c">Escono da qui quando registri l'arrivo della merce.</div>`+ordinati.map(x=>riga(x,true)).join('');
   if(poco.length) h+=`<div class="ihcp-h ihcp-sez"><b>💤 In scadenza, poco usati · ${poco.length}</b></div><div class="ihcp-c">Nessun uso negli ultimi ${IHC_PREV_GIORNI} giorni: ordina solo se servono.</div>`+poco.map(x=>riga(x,true)).join('');
   if(esclusi.length) h+=`<div class="ihcp-h ihcp-sez"><b>🚫 Non da riordinare · ${esclusi.length}</b></div><div class="ihcp-c">Hai scelto di non riordinarli: si usano fino a esaurimento o scadenza.</div>`
     +esclusi.map(x=>`<div class="ihcp-r"><div class="ihcp-t"><b>${esc(x.breve)}</b><small>${x.motivi.map(esc).join(' · ')}</small></div>
