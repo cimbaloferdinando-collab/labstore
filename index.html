@@ -826,6 +826,7 @@ input[type=number]{font-size:16px}
 .ihcc-caso.blocco{padding:7px 0}
 .ihcc-nota{font-size:11px;color:var(--text3);margin:8px 0 2px}
 .ihcc-kit{font-size:11px;color:var(--text3);margin-top:8px}
+.ihcc-acc-w{color:var(--yellow);font-weight:600}   /* FIX [UI/UX] 02/12/2026: ematossilina/bluing da cambiare */
 /* FIX [UI/UX]: accesso e interfaccia del patologo */
 .ihc-pat-badge{background:var(--blue);color:#fff}
 /* FIX [UI/UX]: previsione consumi */
@@ -12111,7 +12112,16 @@ function _ihcCambiCorsa(sit, corsa){
     if(s.carica && (s.scelto || !s.inUso || s.inUso.test<slot[g])) cambi.push({tipo:'ab', chiave:g, nome:i.breve||i.nome||g, serve:slot[g], inUso:s.inUso, carica:s.carica, basta:s.basta, scelto:!!s.scelto, ids:(sit.lottiAb||{})[g]||[]}); });
   Object.keys(kitUso).forEach(k=>{ const ki=(sit.kitInfo||{})[k]||{}; const s=_ihcScegliDispenser(ki.lista, kitUso[k], _ihcDispScelto(ki.lista,'kit:'+k));
     if(s.carica && (s.scelto || !s.inUso || s.inUso.test<kitUso[k])) cambi.push({tipo:'kit', chiave:k, nome:k, serve:kitUso[k], inUso:s.inUso, carica:s.carica, basta:s.basta, scelto:!!s.scelto, ids:ki.ids||[]}); });
-  return {slot, kitUso, cambi};
+  // FIX [TRACCIABILITÀ] 02/12/2026: Ematossilina/Bluing: se il dispenser in macchina non basta, si dice quale caricare
+  const accUso=_ihcAccUsoCorsa(corsa);
+  Object.keys(accUso).forEach(a=>{ const ai=(sit.accInfo||{})[a]||{}; const s=_ihcScegliDispenser(ai.lista, accUso[a], _ihcDispScelto(ai.lista,'acc:'+a));
+    if(s.carica && (s.scelto || !s.inUso || s.inUso.test<accUso[a])) cambi.push({tipo:'acc', chiave:'acc:'+a, nome:ai.nome||a, serve:accUso[a], inUso:s.inUso, carica:s.carica, basta:s.basta, scelto:!!s.scelto, ids:ai.ids||[]}); });
+  return {slot, kitUso, accUso, cambi};
+}
+// test di Ematossilina/Bluing/accessori usati da una corsa (id accessorio → vetrini)
+function _ihcAccUsoCorsa(corsa){
+  const u={}; ((corsa&&corsa.scelti)||[]).forEach(cs=>cs.voci.forEach(v=>Object.keys(v.risorse||{}).forEach(kk=>{ if(kk.startsWith('acc:')){ const a=kk.slice(4); u[a]=(u[a]||0)+v.risorse[kk]; } })));
+  return u;
 }
 // Registra il cambio: il dispenser tolto resta da parte con i suoi test (se è lo stesso lotto non si
 // può tenere separato → terminato); quello caricato diventa "in uso"
@@ -12148,7 +12158,14 @@ function _ihcSituazioneCorsa(){
   const keyKit=k=>'kit:'+k, keyAcc=a=>'acc:'+a.id;
   // kit: in macchina ce n'è UNO per tipo → capacità = il kit migliore che si può caricare
   const kitTest=k=>{ const kk=keyKit(k); if(scorta[kk]===undefined){ const lk=_ihcLottiKit(k, prods); const l=_ihcDispenserLista(lk); const best=l.reduce((m,d)=>(!m||d.test>m.test)?d:m,null); kitInfo[k]={lista:l, ids:lk.map(p=>p.id), inUso:l.find(d=>d.inUso)||null, migliore:best}; scorta[kk]=best?best.test:0; } return scorta[kk]; };
-  const accAttivi=IHC_ACCESSORI.map(ac=>{ const lotti=_ihcLottiAccessorio(ac, prods); const conf=lotti.some(p=>(parseInt(p.test_tot,10)||0)>0); if(conf) scorta[keyAcc(ac)]=_ihcTestDisponibili(lotti); return conf?ac:null; }).filter(Boolean);
+  // FIX [TRACCIABILITÀ] 02/12/2026: Ematossilina, Bluing (e Amplifier/Option) come i kit: in macchina c'è UN
+  // dispenser per tipo → la corsa si controlla sul dispenser in macchina / il più pieno, non sulla somma del frigo
+  const accInfo={};       // accessorio → {nome, lista, ids, inUso}
+  const accAttivi=IHC_ACCESSORI.map(ac=>{ const lotti=_ihcLottiAccessorio(ac, prods); const conf=lotti.some(p=>(parseInt(p.test_tot,10)||0)>0);
+    if(conf){ const l=_ihcDispenserLista(lotti); const best=l.reduce((m,d)=>(!m||d.test>m.test)?d:m,null);
+      accInfo[ac.id]={nome:ac.nome, lista:l, ids:lotti.map(p=>p.id), inUso:l.find(d=>d.inUso)||null, vetrino:ac.regola==='vetrino'};
+      scorta[keyAcc(ac)]=best?best.test:0; }
+    return conf?ac:null; }).filter(Boolean);
   const oggi=Date.now();
   const casi=[];
   loadIHC().filter(r=>r.stato!=='completata').forEach(r=>{
@@ -12177,7 +12194,7 @@ function _ihcSituazioneCorsa(){
       else if(scorta['ab:'+g]<=0) v.problema=(lotti.some(p=>(parseFloat(p.qty)||0)>0 && _ihcScaduto(p))?'solo lotti scaduti':'esaurito');
       else if(scorta['ab:'+g]<n) v.problema='test insufficienti ('+scorta['ab:'+g]+' su '+n+')';
       else if(scorta[keyKit(kit)]<n) v.problema='kit '+kit+' insufficiente ('+scorta[keyKit(kit)]+' test)';
-      else { const acc=accAttivi.find(ac=>v.risorse[keyAcc(ac)] && scorta[keyAcc(ac)]<n); if(acc) v.problema=acc.nome+' insufficiente'; }
+      else { const acc=accAttivi.find(ac=>v.risorse[keyAcc(ac)] && scorta[keyAcc(ac)]<n); if(acc) v.problema=acc.nome+': nessun dispenser con '+n+' test (il più pieno ne ha '+scorta[keyAcc(ac)]+')'; }
       caso.voci.push(v);
     });
     // FIX [TRACCIABILITÀ] 13/11/2026: i kit NON si sommano (in macchina ne sta uno per tipo): se il caso
@@ -12187,6 +12204,11 @@ function _ihcSituazioneCorsa(){
         const altri=((kitInfo[k]||{}).lista||[]).map(d=>d.test).sort((a,b)=>b-a);
         const msg='kit '+k+': il caso richiede '+need[k]+' test, il kit più pieno ne ha '+best+(altri.length>1?' (gli altri: '+altri.slice(1).join(', ')+')':'')+' → serve un kit nuovo';
         caso.voci.forEach(v=>{ if(!v.problema && v.kit===k) v.problema=msg; }); } }); }
+    // FIX [TRACCIABILITÀ] 02/12/2026: stessa regola per Ematossilina/Bluing: il caso intero deve stare in un dispenser
+    { const needA={}; caso.voci.forEach(v=>{ if(!v.problema) Object.keys(v.risorse).forEach(kk=>{ if(kk.startsWith('acc:')) needA[kk]=(needA[kk]||0)+v.risorse[kk]; }); });
+      Object.keys(needA).forEach(kk=>{ const best=scorta[kk]||0; if(needA[kk]>best){ const ai=accInfo[kk.slice(4)]||{};
+        const msg=(ai.nome||kk)+': il caso richiede '+needA[kk]+' test, il dispenser più pieno ne ha '+best+' → serve un dispenser nuovo';
+        caso.voci.forEach(v=>{ if(!v.problema && v.risorse[kk]) v.problema=msg; }); } }); }
     const ok=caso.voci.filter(v=>!v.problema);
     caso.stato = ok.length===caso.voci.length ? 'pronto' : ok.length ? 'parziale' : 'bloccato';
     caso.gruppi=[...new Set(caso.voci.map(v=>v.gruppo).filter(Boolean))];
@@ -12196,7 +12218,7 @@ function _ihcSituazioneCorsa(){
     if(caso.stato==='pronto' && (caso.posizioni>IHC_CORSA_MAX_AB || caso.vetrini>IHC_CORSA_MAX_VETRINI)) caso.troppoGrande=true;
     casi.push(caso);
   });
-  return {casi, scorta, infoAb, corsaUltra, dispAb, kitInfo, lottiAb};
+  return {casi, scorta, infoAb, corsaUltra, dispAb, kitInfo, lottiAb, accInfo};
 }
 // Sceglie la corsa: massimo numero di casi completi (urgenti ×3), poi più vetrini, poi i più vecchi
 function _ihcScegliCorsa(casi, scorta, dispAb){
@@ -12245,8 +12267,12 @@ function _ihcPianoCorse(){
   const kitDisp={}; Object.keys(sit.kitInfo||{}).forEach(k=>{ kitDisp[k]=((sit.kitInfo[k].lista)||[]).map(d=>({...d})); });
   // kit scelto a mano per la prossima corsa: la prima corsa si adatta ai suoi test
   const kitScelto={}; Object.keys(kitDisp).forEach(kk=>{ const s=_ihcDispScelto(kitDisp[kk],'kit:'+kk); if(s) kitScelto[kk]=s; });
+  // FIX [TRACCIABILITÀ] 02/12/2026: idem per Ematossilina/Bluing/accessori
+  const accDisp={}; Object.keys(sit.accInfo||{}).forEach(a=>{ accDisp[a]=((sit.accInfo[a].lista)||[]).map(d=>({...d})); });
+  const accScelto={}; Object.keys(accDisp).forEach(a=>{ const s=_ihcDispScelto(accDisp[a],'acc:'+a); if(s) accScelto[a]=s; });
   for(let k=0;k<3;k++){
     Object.keys(kitDisp).forEach(kk=>{ scorta['kit:'+kk]= (k===0 && kitScelto[kk]) ? kitScelto[kk].test : kitDisp[kk].reduce((m,d)=>Math.max(m,d.test),0); });
+    Object.keys(accDisp).forEach(a=>{ scorta['acc:'+a]= (k===0 && accScelto[a]) ? accScelto[a].test : accDisp[a].reduce((m,d)=>Math.max(m,d.test),0); });
     const c=_ihcScegliCorsa(rimasti, scorta, sit.dispAb);
     if(!c.scelti.length && !c.extra.length) break;
     // il kit caricato per questa corsa perde i test usati (in uso se basta, altrimenti quello indicato)
@@ -12254,6 +12280,9 @@ function _ihcPianoCorse(){
       c.kitScelti={};
       Object.keys(uso).forEach(kk=>{ const l=kitDisp[kk]||[]; const s=_ihcScegliDispenser(l, uso[kk], k===0?kitScelto[kk]:null); const d=s.scelto?(s.carica||s.inUso):(s.inUso&&s.inUso.test>=uso[kk])?s.inUso:s.carica;
         if(d){ c.kitScelti[kk]={lotto:d.lotto, test:d.test, serve:uso[kk]}; d.test-=uso[kk]; l.forEach(x=>{ x.inUso=(x===d); }); } }); }
+    { const uso=_ihcAccUsoCorsa(c); c.accScelti={};
+      Object.keys(uso).forEach(a=>{ const l=accDisp[a]||[]; const s=_ihcScegliDispenser(l, uso[a], k===0?accScelto[a]:null); const d=s.scelto?(s.carica||s.inUso):(s.inUso&&s.inUso.test>=uso[a])?s.inUso:s.carica;
+        if(d){ c.accScelti[a]={lotto:d.lotto, test:d.test, serve:uso[a]}; d.test-=uso[a]; l.forEach(x=>{ x.inUso=(x===d); }); } }); }
     corse.push(c);
     const fatti=new Set(c.scelti.map(x=>x.id)); const vociExtra=new Set(c.extra.map(e=>e.caso.id+'|'+e.voce.item));
     rimasti=rimasti.filter(x=>!fatti.has(x.id)).map(x=>{ const voci=x.voci.filter(v=>!vociExtra.has(x.id+'|'+v.item)); return {...x, voci, vetrini:voci.length*x.n, gruppi:[...new Set(voci.map(v=>v.gruppo).filter(Boolean))]}; }).filter(x=>x.voci.length);
@@ -12514,10 +12543,27 @@ function _ihcRiepilogoKit(sit){
     return {kit:k, n, inUso, altri, best, tot, livello, esito};
   });
 }
+// FIX [TRACCIABILITÀ] 02/12/2026: Ematossilina e Bluing nel riepilogo, con la stessa logica dei kit
+function _ihcRiepilogoAcc(sit){
+  const dom={}; sit.casi.forEach(c=>c.voci.forEach(v=>{ if(v.gruppo && !/non in magazzino|esaurito|scaduti|test insufficienti/.test(v.problema||'')) Object.keys(v.risorse||{}).forEach(kk=>{ if(kk.startsWith('acc:')) dom[kk.slice(4)]=(dom[kk.slice(4)]||0)+v.risorse[kk]; }); }));
+  return Object.keys(dom).filter(a=>((sit.accInfo||{})[a]||{}).vetrino).map(a=>{
+    const ai=sit.accInfo[a]; const lista=(ai.lista||[]).slice();
+    const inUso=lista.find(d=>d.inUso)||null; const altri=lista.filter(d=>!d.inUso).sort((x,y)=>y.test-x.test);
+    const best=lista.reduce((m,d)=>Math.max(m,d.test),0);
+    const n=dom[a], corsa=Math.min(n, IHC_CORSA_MAX_VETRINI); let livello='ok', esito;
+    const basta=altri.find(d=>d.test>=corsa);
+    if(inUso && inUso.test>=n) esito='basta il dispenser in macchina';
+    else if(inUso && inUso.test>=corsa) esito='basta per la prossima corsa ('+corsa+' vetrini), poi andrà cambiato';
+    else if(basta){ livello='warn'; esito='il dispenser in macchina non basta: carica il lotto '+(basta.lotto||'—')+' ('+basta.test+' test)'; }
+    else if(best>0){ livello='err'; esito='nessun dispenser basta da solo per '+corsa+' vetrini (il più pieno ne ha '+best+') → fai una corsa più piccola o apri un dispenser nuovo'; }
+    else { livello='err'; esito='nessun dispenser di '+ai.nome+' disponibile → da ordinare'; }
+    return {kit:ai.nome, n, inUso, altri, livello, esito};
+  });
+}
 function _ihcHtmlRiepilogoKit(sit){
-  const r=_ihcRiepilogoKit(sit); if(!r.length) return '';
+  let r=_ihcRiepilogoKit(sit); try{ r=r.concat(_ihcRiepilogoAcc(sit)); }catch(e){} if(!r.length) return '';
   return '<div class="ihck">'+r.map(x=>`<div class="ihck-r ${x.livello}"><div class="ihck-h"><b>${esc(x.kit)}</b><span>da fare ${x.n} vetrin${x.n===1?'o':'i'}</span></div>
-    <div class="ihck-d">${x.inUso?'in macchina <b>'+x.inUso.test+'</b> test (lotto '+esc(x.inUso.lotto||'—')+')':'nessun kit in macchina'}${x.altri.length?' · altri: '+x.altri.map(d=>d.test+(d.lotto?' ('+esc(d.lotto)+')':'')).join(', '):''}</div>
+    <div class="ihck-d">${x.inUso?'in macchina <b>'+x.inUso.test+'</b> test (lotto '+esc(x.inUso.lotto||'—')+')':'nessuno in macchina'}${x.altri.length?' · altri: '+x.altri.map(d=>d.test+(d.lotto?' ('+esc(d.lotto)+')':'')).join(', '):''}</div>
     <div class="ihck-e">${x.livello==='ok'?'✓':'⚠'} ${esc(x.esito)}</div></div>`).join('')+'</div>';
 }
 function _ihcAvvisiCorsa(sit, c, pos){
@@ -12528,12 +12574,14 @@ function _ihcAvvisiCorsa(sit, c, pos){
   const fab={}; c.scelti.forEach(cs=>cs.voci.forEach(v=>{ for(const k in v.risorse) fab[k]=(fab[k]||0)+v.risorse[k]; }));
   for(const k in fab){ const disp=sit.scorta[k]||0; if(disp<fab[k]){
     const nome=k.startsWith('ab:') ? ((sit.infoAb[k.slice(3)]||{}).breve||k.slice(3)) : k.startsWith('kit:') ? k.slice(4) : ((IHC_ACCESSORI.find(a=>'acc:'+a.id===k)||{}).nome||k);
-    av.push(k.startsWith('kit:') ? nome+': servono '+fab[k]+' test, il kit più pieno ne ha '+disp+' (i kit non si sommano: serve un kit nuovo o una corsa più piccola)' : nome+': servono '+fab[k]+' test, disponibili '+disp); } }
+    av.push(k.startsWith('kit:') ? nome+': servono '+fab[k]+' test, il kit più pieno ne ha '+disp+' (i kit non si sommano: serve un kit nuovo o una corsa più piccola)'
+      : k.startsWith('acc:') ? nome+': servono '+fab[k]+' test, il dispenser più pieno ne ha '+disp+' (in macchina ne va uno solo: serve un dispenser nuovo o una corsa più piccola)'
+      : nome+': servono '+fab[k]+' test, disponibili '+disp); } }
   c.scelti.forEach(cs=>cs.voci.forEach(v=>{ if(!v.gruppo) av.push(cs.caso.split(/\s/)[0]+' · '+v.item+': non in magazzino (non verrà scalato)'); else if(v.problema==='kit di rivelazione non impostato') av.push(v.item+': kit di rivelazione non impostato'); }));
   return av;
 }
 // Scelta del lotto per i kit e gli anticorpi della corsa che hanno più dispenser aperti o disponibili
-function _ihcHtmlSceltaLotti(sit, slot, kitUso){
+function _ihcHtmlSceltaLotti(sit, slot, kitUso, accUso){
   const righe=[];
   const riga=(chiave, nome, lista, need)=>{
     if(!lista || lista.length<2) return;
@@ -12557,6 +12605,7 @@ function _ihcHtmlSceltaLotti(sit, slot, kitUso){
       + `</div>${scelto?`<a href="#" class="ihcl-auto" data-k="${esc(chiave)}" onclick="event.preventDefault();ihcSceltaLotto(this,true)">↺ scelta automatica</a>`:''}</div>`);
   };
   Object.keys(kitUso||{}).sort().forEach(k=>{ const ki=(sit.kitInfo||{})[k]||{}; riga('kit:'+k, 'Kit '+k, ki.lista, kitUso[k]); });
+  Object.keys(accUso||{}).forEach(a=>{ const ai=(sit.accInfo||{})[a]||{}; riga('acc:'+a, ai.nome||a, ai.lista, accUso[a]); });   // FIX [TRACCIABILITÀ] 02/12/2026
   Object.keys(slot||{}).forEach(g=>{ const i=sit.infoAb[g]||{}; riga('ab:'+g, i.breve||i.nome||g, (sit.dispAb||{})[g], slot[g]); });
   if(!righe.length) return '';
   return `<div class="ihcl"><div class="ihcl-t">Lotto da usare in questa corsa <small>(tocca per cambiare)</small></div>${righe.join('')}</div>`;
@@ -12582,6 +12631,7 @@ function _ihcHtmlCorsa(sit, c, idx, opt){
     return `<div class="ihcc-slot${stato.includes(' sw')?' cambio':''}"><b>${esc(i.breve||i.nome||g)}</b><span class="k ${kitCls(i.kit)}">${kitLbl(i.kit)}</span><small>${slot[g]} vetrin${slot[g]===1?'o':'i'}${nd>1&&isFinite(nd)?' · '+nd+' posizioni':''}</small>${dett?stato:''}</div>`; });
   for(let k=posUsate;k<IHC_CORSA_MAX_AB;k++) tiles.push('<div class="ihcc-slot vuoto">libero</div>');
   const kitUso={}; Object.keys(slot).forEach(g=>{ const k=(sit.infoAb[g]||{}).kit; if(k) kitUso[k]=(kitUso[k]||0)+slot[g]; });
+  const accUso=_ihcAccUsoCorsa(c);
   const pct=Math.min(100,Math.round(c.vetrini/IHC_CORSA_MAX_VETRINI*100));
   const over = posUsate>IHC_CORSA_MAX_AB || c.vetrini>IHC_CORSA_MAX_VETRINI;
   const avvisi = opt.manuale ? _ihcAvvisiCorsa(sit, c, posUsate) : [];
@@ -12589,7 +12639,7 @@ function _ihcHtmlCorsa(sit, c, idx, opt){
   return `<div class="ihcc-corsa${idx?' succ':''}${opt.manuale?' man':''}">
     <div class="ihcc-h"><b>${titolo}</b><span${over?' style="color:var(--red);font-weight:700"':''}>${posUsate}/${IHC_CORSA_MAX_AB} posizioni · ${c.vetrini}/${IHC_CORSA_MAX_VETRINI} vetrini</span></div>
     <div class="ihcm-bar" style="height:6px;margin:4px 0 10px"><i style="width:${pct}%;background:${over?'var(--red)':'var(--accent2)'}"></i></div>
-    ${!dett&&c.kitScelti&&Object.keys(c.kitScelti).length?`<div class="ihcc-kit">Kit: ${Object.keys(c.kitScelti).map(k=>esc(k)+' lotto '+esc(c.kitScelti[k].lotto||'—')+' ('+c.kitScelti[k].serve+' di '+c.kitScelti[k].test+' test)').join(' · ')}</div>`:''}
+    ${!dett&&c.kitScelti&&Object.keys(c.kitScelti).length?`<div class="ihcc-kit">Kit: ${Object.keys(c.kitScelti).map(k=>esc(k)+' lotto '+esc(c.kitScelti[k].lotto||'—')+' ('+c.kitScelti[k].serve+' di '+c.kitScelti[k].test+' test)').join(' · ')}${Object.keys(c.accScelti||{}).filter(a=>((sit.accInfo||{})[a]||{}).vetrino).map(a=>' · '+esc(((sit.accInfo||{})[a]||{}).nome||a)+' lotto '+esc(c.accScelti[a].lotto||'—')+' ('+c.accScelti[a].serve+' di '+c.accScelti[a].test+')').join('')}</div>`:''}
     ${dett?(c.scelti.length?`<div class="ihcc-slots">${tiles.join('')}</div>`:'<div style="font-size:13px;color:var(--text3);padding:6px 0 10px">Nessun anticorpo selezionato: scegli qui sotto cosa mettere in corsa.</div>'):''}
     <div class="ihcc-casi">${c.scelti.map(cs=>`<div class="ihcc-caso"><span class="ok">✓</span><b>${esc(cs.caso)}</b>${cs.urgente?'<span class="u">urgente</span>':''}<span class="v">${cs.voci.map(v=>esc(v.item)).join(', ')}</span><small>${cs.vetrini} vetr.</small></div>`).join('')}</div>
     ${avvisi.length?`<div class="ihcc-avvisi">${avvisi.map(a=>'<div>⚠ '+esc(a)+'</div>').join('')}</div>`:''}
@@ -12597,8 +12647,13 @@ function _ihcHtmlCorsa(sit, c, idx, opt){
       const sc=_ihcScegliDispenser(ki.lista, kitUso[k], _ihcDispScelto(ki.lista,'kit:'+k));
       if(sc.carica) return `${esc(k)}: ${kitUso[k]} test · usa lotto ${esc(sc.carica.lotto||'—')} (${sc.carica.test})${sc.basta?'':' ⚠'}`;
       if(uso && uso.test>=kitUso[k]) return `${esc(k)}: ${kitUso[k]} test · in macchina ${uso.test} ✓`;
-      return `${esc(k)}: ${kitUso[k]} test`; }).join(' · ')}</div>
-    ${_ihcHtmlSceltaLotti(sit, slot, kitUso)}
+      return `${esc(k)}: ${kitUso[k]} test`; }).concat(Object.keys(accUso).filter(a=>((sit.accInfo||{})[a]||{}).vetrino).map(a=>{ const ai=(sit.accInfo||{})[a]||{}; const uso=ai.inUso;
+      // FIX [TRACCIABILITÀ] 02/12/2026: Ematossilina e Bluing per la corsa, come i kit
+      const sc=_ihcScegliDispenser(ai.lista, accUso[a], _ihcDispScelto(ai.lista,'acc:'+a));
+      if(sc.carica) return `<span class="ihcc-acc-w">${esc(ai.nome)}: ${accUso[a]} test · ${uso?'in macchina solo '+uso.test+' → ':''}usa lotto ${esc(sc.carica.lotto||'—')} (${sc.carica.test})${sc.basta?'':' ⚠ non basta'}</span>`;
+      if(uso && uso.test>=accUso[a]) return `${esc(ai.nome)}: ${accUso[a]} test · in macchina ${uso.test} ✓`;
+      return `<span class="ihcc-acc-w">${esc(ai.nome)}: ${accUso[a]} test · ⚠ ${uso?'in macchina solo '+uso.test:'nessun dispenser'}</span>`; })).join(' · ')}</div>
+    ${_ihcHtmlSceltaLotti(sit, slot, kitUso, accUso)}
     ${(()=>{ const cc=_ihcCambiCorsa(sit, c).cambi; if(!cc.length) return '';
       return `<div class="ihcc-cambi"><b>↻ Prima di partire carica:</b>${cc.map(x=>`<div>• <b>${esc(x.nome)}</b>${x.tipo==='kit'?' (kit)':''}: servono ${x.serve} test, ${x.scelto?(x.inUso?'tolgo il lotto '+esc(x.inUso.lotto||'—')+' ('+x.inUso.test+')':'scelto da te'):x.inUso?'in macchina solo '+x.inUso.test:'nessuno in macchina'} → <b>lotto ${esc(x.carica.lotto||'—')}</b> (${x.carica.test} test${x.carica.scad?', scad. '+esc(_ihcFmtD(x.carica.scad)):''})${x.basta?'':' + un secondo dispenser'}</div>`).join('')}<small>"Corsa eseguita" registra anche i cambi: il dispenser tolto resta da parte con i suoi test.</small></div>`; })()}`:''}
     ${dett?`<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
