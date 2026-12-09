@@ -9896,7 +9896,7 @@ function riceviParziale(id){
     <div style="margin-top:8px;padding:10px;background:var(--bg3);border-radius:var(--r)">
       <label style="font-size:11px;color:var(--text3);font-weight:600">📷 Scan DDT (opzionale)</label>
       <div style="margin-top:5px;display:flex;gap:6px;align-items:center">
-        <input type="file" id="recv-parz-scan" accept="image/*" style="font-size:12px;flex:1">
+        <input type="file" id="recv-parz-scan" accept="image/*,application/pdf,.pdf" style="font-size:12px;flex:1">
       </div>
     </div>`;
   document.getElementById('od-footer').innerHTML = `
@@ -10009,7 +10009,11 @@ function confirmRicezioneParziale(id){
     if(_isArchTab()) renderArchivio();
     toast(tuttoRicevuto ? '✅ Ordine completamente ricevuto' : '📦 Ricezione parziale registrata','success');
   };
-  if(scanFile){
+  if(scanFile && _filePdf(scanFile)){   // FIX [ORDINI] 09/12/2026: DDT in PDF
+    _leggiFileAllegato(scanFile, async (d,n)=>{
+      if(d){ try{ const att=await _preparaAllegato(d, n, true, 'ddt/'+o.id); if(att){ if(!o.ddtImages) o.ddtImages=[]; o.ddtImages.push({...att, rif:ddt, ts:now}); } }catch(e){} }
+      _finalize(); });
+  } else if(scanFile){
     const reader = new FileReader();
     reader.onload = function(e){
       const img = new Image();
@@ -10387,12 +10391,56 @@ if(_origOpenEditModal){
 // ══════════════════════════════════════════
 // ARCHIVIO: Allega scan ordine e DDT
 // ══════════════════════════════════════════
+// FIX [ORDINI] 09/12/2026: ALLEGATI ANCHE IN PDF. Prima il selettore accettava solo immagini (i PDF
+// non erano selezionabili) e ogni file passava dalla compressione per foto (un PDF falliva in silenzio).
+const ALLEGATO_PDF_MAX=10*1024*1024;   // 10 MB
+function _filePdf(file){ return !!file && (file.type==='application/pdf' || /\.pdf$/i.test(file.name||'')); }
+function _allegatoPdf(att){ return !!att && (/\.pdf$/i.test(att.nome||'') || /\.pdf$/i.test(att.path||'') || /^data:application\/pdf/i.test(att.data||'')); }
+// legge un file scelto: PDF così com'è, foto compressa → callback(dataUrl, nome, isPdf) oppure callback(null)
+function _leggiFileAllegato(file, callback){
+  if(!file){ callback(null); return; }
+  if(_filePdf(file)){
+    if(file.size>ALLEGATO_PDF_MAX){ toast('PDF troppo grande ('+(file.size/1048576).toFixed(1)+' MB): massimo 10 MB','error'); callback(null); return; }
+    const r=new FileReader();
+    r.onload=e=>{ let d=String(e.target.result||''); const i=d.indexOf(',');
+      if(i<0){ toast('PDF non leggibile','error'); callback(null); return; }
+      callback('data:application/pdf;base64,'+d.slice(i+1), file.name||'ordine.pdf', true); };   // tipo forzato: alcuni tablet non lo indicano
+    r.onerror=()=>{ toast('PDF non leggibile','error'); callback(null); };
+    r.readAsDataURL(file); return;
+  }
+  const reader=new FileReader();
+  reader.onload=function(e){
+    const img=new Image();
+    img.onload=function(){
+      const canvas=document.createElement('canvas'); const maxW=1200, maxH=1600;
+      let w=img.width, h=img.height;
+      if(w>maxW){ h=h*(maxW/w); w=maxW; } if(h>maxH){ w=w*(maxH/h); h=maxH; }
+      canvas.width=w; canvas.height=h; canvas.getContext('2d').drawImage(img,0,0,w,h);
+      callback(canvas.toDataURL('image/jpeg',0.7), file.name, false);
+    };
+    img.onerror=function(){ toast('Formato non supportato: allega una foto o un PDF','error'); callback(null); };
+    img.src=e.target.result;
+  };
+  reader.onerror=()=>{ toast('File non leggibile','error'); callback(null); };
+  reader.readAsDataURL(file);
+}
+// salva un allegato: un PDF va subito nel cloud (in memoria del tablet resta solo il percorso)
+async function _preparaAllegato(dataUrl, nome, isPdf, cartella){
+  const att={ data:dataUrl, nome, ts:new Date().toISOString() };
+  if(!isPdf) return att;
+  const path=await _caricaAllegato(dataUrl, cartella);
+  if(path) return { path, nome, ts:att.ts, data:null };
+  if(dataUrl.length<1.5e6){ toast('PDF salvato sul dispositivo: verrà caricato nel cloud appena c\'è connessione','warn'); return att; }
+  toast('Per allegare un PDF di queste dimensioni serve la connessione: riprova online','error');
+  return null;
+}
 function _readFileAsBase64(callback){
   const input = document.createElement('input');
   input.type = 'file';
-  input.accept = 'image/*';
+  input.accept = 'image/*,application/pdf,.pdf';   // FIX [ORDINI] 09/12/2026: anche PDF
   input.onchange = function(){
     const file = input.files[0]; if(!file) return;
+    if(_filePdf(file)){ _leggiFileAllegato(file, (d,n,pdf)=>{ if(d) callback(d,n,pdf); }); return; }
     // Comprimi immagine per non appesantire il DB
     const reader = new FileReader();
     reader.onload = function(e){
@@ -10408,6 +10456,7 @@ function _readFileAsBase64(callback){
         const base64 = canvas.toDataURL('image/jpeg', 0.7);
         callback(base64, file.name);
       };
+      img.onerror = function(){ toast('Formato non supportato: allega una foto o un PDF','error'); };   // FIX [ORDINI] 09/12/2026
       img.src = e.target.result;
     };
     reader.readAsDataURL(file);
@@ -10416,11 +10465,12 @@ function _readFileAsBase64(callback){
 }
 
 function allegaScanOrdine(ordId){
-  _readFileAsBase64(function(base64, fileName){
+  _readFileAsBase64(async function(base64, fileName, isPdf){
+    const att=await _preparaAllegato(base64, fileName, isPdf, 'ordini/'+ordId); if(!att) return;   // FIX [ORDINI] 09/12/2026: PDF
     const ords = loadOrd();
     const o = ords.find(x=>x.id===ordId); if(!o) return;
     _takeSnapshot('Allega scan ordine');
-    o.scanOrdine = { data: base64, nome: fileName, ts: new Date().toISOString() };
+    o.scanOrdine = att;
     saveOrd(ords);
     setTimeout(_migraAllegati, 1500);   // FIX [INFRASTRUTTURA]
     renderArchivio();
@@ -10429,13 +10479,14 @@ function allegaScanOrdine(ordId){
 }
 
 function allegaScanDdt(ordId){
-  _readFileAsBase64(function(base64, fileName){
+  _readFileAsBase64(async function(base64, fileName, isPdf){
+    const att=await _preparaAllegato(base64, fileName, isPdf, 'ddt/'+ordId); if(!att) return;   // FIX [ORDINI] 09/12/2026: PDF
     const ords = loadOrd();
     const o = ords.find(x=>x.id===ordId); if(!o) return;
     _takeSnapshot('Allega scan DDT');
     if(!o.ddtImages) o.ddtImages = [];
     const rif = prompt('Riferimento DDT (es. DDT n. 12345):') || fileName;
-    o.ddtImages.push({ data: base64, nome: fileName, rif: rif, ts: new Date().toISOString() });
+    o.ddtImages.push({ ...att, rif: rif });
     saveOrd(ords);
     setTimeout(_migraAllegati, 1500);   // FIX [INFRASTRUTTURA]
     renderArchivio();
@@ -10481,11 +10532,25 @@ async function _urlAllegato(path){
 }
 function _imgAllegato(att, style){
   if(!att) return '';
+  // FIX [ORDINI] 09/12/2026: un PDF non si vede in <img>: scheda con pulsante "Apri PDF" (si apre nel visore del tablet)
+  if(_allegatoPdf(att)){
+    let href='', attr='';
+    if(att.data){ try{ href=URL.createObjectURL(_dataUrlToBlob(att.data)); }catch(e){} }
+    else if(att.path) attr=' data-allegato-pdf="'+esc(att.path)+'"';
+    return '<div style="display:inline-flex;flex-direction:column;align-items:center;gap:10px;padding:22px 28px;border:1px solid var(--border);border-radius:var(--r);background:var(--bg3)">'
+      +'<div style="font-size:38px;line-height:1">📄</div><div style="font-size:12px;color:var(--text2);max-width:260px;word-break:break-word">'+esc(att.nome||'documento.pdf')+'</div>'
+      +'<a class="btn btn-primary" target="_blank" rel="noopener"'+attr+(href?' href="'+href+'"':' aria-disabled="true" style="opacity:.6;pointer-events:none"')+'>'+(href?'Apri PDF':'Caricamento…')+'</a></div>';
+  }
   if(att.data) return '<img src="'+att.data+'" style="'+style+'">';
   if(att.path) return '<img data-allegato="'+esc(att.path)+'" alt="Caricamento allegato…" style="'+style+';min-height:80px;min-width:120px;background:var(--bg3)">';
   return '';
 }
 function _idrataAllegati(root){
+  (root||document).querySelectorAll('a[data-allegato-pdf]').forEach(async a=>{   // FIX [ORDINI] 09/12/2026
+    const u=await _urlAllegato(a.dataset.allegatoPdf); a.removeAttribute('data-allegato-pdf');
+    if(u){ a.href=u; a.textContent='Apri PDF'; a.removeAttribute('aria-disabled'); a.style.opacity=''; a.style.pointerEvents=''; }
+    else a.textContent='PDF non disponibile (serve la connessione)';
+  });
   (root||document).querySelectorAll('img[data-allegato]').forEach(async img=>{
     const u=await _urlAllegato(img.dataset.allegato);
     if(u){ img.src=u; img.removeAttribute('data-allegato'); img.style.minHeight=''; img.style.background=''; }
@@ -10526,7 +10591,7 @@ function viewScanOrdine(ordId){
   document.getElementById('od-content').innerHTML = `
     <div style="text-align:center">
       ${_imgAllegato(o.scanOrdine, 'max-width:100%;max-height:70vh;border-radius:var(--r);border:1px solid var(--border)')}
-      <div style="font-size:11px;color:var(--text3);margin-top:6px">${o.scanOrdine.nome} — ${new Date(o.scanOrdine.ts).toLocaleDateString('it-IT')}</div>
+      <div style="font-size:11px;color:var(--text3);margin-top:6px">${esc(o.scanOrdine.nome||'')} — ${new Date(o.scanOrdine.ts).toLocaleDateString('it-IT')}</div>
     </div>`;
   document.getElementById('od-footer').innerHTML = `
     <button class="btn btn-danger btn-sm" onclick="rimuoviScanOrdine('${ordId}')">🗑 Rimuovi</button>
@@ -16289,7 +16354,7 @@ function _riceviPanel(id){
       </div>
       <div style="margin-top:8px;background:var(--bg3);border-radius:var(--r);padding:10px">
         <div style="font-size:11px;font-weight:600;color:var(--text3);margin-bottom:6px">📷 Scan DDT (opzionale)</div>
-        <input type="file" id="recv-parz-scan" accept="image/*" style="font-size:12px">
+        <input type="file" id="recv-parz-scan" accept="image/*,application/pdf,.pdf" style="font-size:12px">
       </div>
       <div style="display:flex;gap:8px;margin-top:14px;justify-content:flex-end">
         <button class="btn" onclick="renderOrdineDetailPanel('${id}')">Annulla</button>
